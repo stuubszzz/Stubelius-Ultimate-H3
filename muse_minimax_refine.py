@@ -83,17 +83,39 @@ def _muse_gold_learned_upscale(video_samples):
 # ── Stubelius: learned upscale to any scale ──────────────────────────────────
 H3_ANY_SCALE = "learned model, any scale (H3 latent upscaler 3D)"
 
-def h3_any_scale_ready():
-    """The any-scale upscaler's nodes and model are installed."""
+H3_ANY_SCALE_CKPT = "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
+
+
+def h3_any_scale_checkpoints():
+    """The 3D H3 latent-upscaler files in models/latent_upscale_models, the one we want first.
+
+    The MinimaxH3LatentUpscaler3D node wants a 3D-conv checkpoint, so a name has to say "3d" and
+    must not say "2d". The same Hugging Face repo also ships a 2D model
+    (minimax_h3_latent_upscaler_2d_conv_v1), which needs the pack's separate 2D node; matching the
+    family name alone and taking the first name alphabetically would hand the 2D weights to the 3D
+    node without a word, because "2d" sorts before "3d"."""
     import folder_paths
+    try:
+        names = folder_paths.get_filename_list("latent_upscale_models")
+    except Exception:
+        return []
+    found = []
+    for n in names:
+        low = n.lower()
+        if not low.endswith(".safetensors") or "minimax_h3_latent_upscaler" not in low:
+            continue
+        if "3d" not in low or "2d" in low:
+            continue
+        found.append(n)
+    return sorted(found, key=lambda n: (n != H3_ANY_SCALE_CKPT, n))
+
+
+def h3_any_scale_ready():
+    """The any-scale upscaler's nodes and 3D model are installed."""
     from nodes import NODE_CLASS_MAPPINGS
     if NODE_CLASS_MAPPINGS.get("MinimaxH3LatentUpscaler3D") is None:
         return False
-    try:
-        return any("minimax_h3_latent_upscaler" in n.lower() and n.endswith(".safetensors")
-                   for n in folder_paths.get_filename_list("latent_upscale_models"))
-    except Exception:
-        return False
+    return bool(h3_any_scale_checkpoints())
 
 
 def effective_polish_scale(method, scale, log_label="[Stubelius]"):
@@ -102,8 +124,8 @@ def effective_polish_scale(method, scale, log_label="[Stubelius]"):
     scale = max(1.25, min(2.0, float(scale)))
     if scale < 1.99 and method == MUSE_GOLD_LEARNED and not h3_any_scale_ready():
         log.warning("%s a %.2gx polish needs the H3 latent upscaler (the Comfyui_Minimax_h3_latent_Upscaler "
-                    "nodes and minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors in "
-                    "models/latent_upscale_models); polishing at 2x instead.", log_label, scale)
+                    "nodes and %s in models/latent_upscale_models); polishing at 2x instead.",
+                    log_label, scale, H3_ANY_SCALE_CKPT)
         return 2.0
     return scale
 
@@ -114,7 +136,6 @@ def _h3_any_scale_upscale(video_samples, tgt_w, tgt_h):
     nodes: LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler). It resizes inside its own feature space,
     conditioned on the scale, and builds a new latent at the size asked for, so a 1.5x polish
     needs no 2x latent taken down (averaging latent cells smeared the background)."""
-    import folder_paths
     from nodes import NODE_CLASS_MAPPINGS
     node = NODE_CLASS_MAPPINGS.get("MinimaxH3LatentUpscaler3D")
     if node is None:
@@ -122,13 +143,12 @@ def _h3_any_scale_upscale(video_samples, tgt_w, tgt_h):
             "[Stubelius] upscale method '%s' needs the Comfyui_Minimax_h3_latent_Upscaler nodes "
             "(LBH-123-AI) installed. Install them via ComfyUI Manager and restart, or pick another "
             "method." % H3_ANY_SCALE)
-    names = sorted(n for n in folder_paths.get_filename_list("latent_upscale_models")
-                   if "minimax_h3_latent_upscaler" in n.lower() and n.endswith(".safetensors"))
+    names = h3_any_scale_checkpoints()
     if not names:
         raise RuntimeError(
-            "[Stubelius] upscale method '%s' needs its model in models/latent_upscale_models: "
-            "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors from "
-            "huggingface.co/zhangccccc/Minimax_h3_latent_Upscaler." % H3_ANY_SCALE)
+            "[Stubelius] upscale method '%s' needs its 3D model in models/latent_upscale_models: "
+            "%s from huggingface.co/zhangccccc/Minimax_h3_latent_Upscaler. A 2D file there is not a "
+            "stand-in: it needs the pack's own 2D node." % (H3_ANY_SCALE, H3_ANY_SCALE_CKPT))
     out = _unpack_node_result(_execute_comfy_node(
         node, latent={"samples": video_samples}, model_name=names[0],
         mode={"mode": "target dimensions", "width": int(tgt_w) * 16, "height": int(tgt_h) * 16},
