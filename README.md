@@ -23,6 +23,9 @@ Once the pack is installed it also appears in ComfyUI under **Workflow → Brows
   ([One character, outfits swapped](#one-character-outfits-swapped)).
 - **First/Last Frame mode can show the saved pictures to H3**: a switch in the chip's popover, off by default.
   H3 then also sees the character from every side and the room from other angles, not only the frames.
+- **The 1.5x polish picks the 3D latent upscaler by its name.** The same Hugging Face repo also has a 2D model, and
+  with both files in `models/latent_upscale_models` the 2D one could be handed to the 3D node. With only the 2D file
+  there, a clear message says which file to get.
 
 ## What's new in 0.17.0
 
