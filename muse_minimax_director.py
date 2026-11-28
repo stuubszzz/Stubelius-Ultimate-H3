@@ -705,6 +705,7 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         if not numbers:
             continue
         tags = " and ".join(f"`<Picture {n}>`" for n in numbers)
+        shows = "shows" if len(numbers) == 1 else "show"
         desc = pack["description"]
         if pack["role"] == "character":
             subject_n = len(subject_lines) + 1
@@ -718,17 +719,17 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         elif pack["role"] == "outfit":
             outfit_tags.append(tags)
             saved_lines["definitions"].append(
-                f"{tags} shows an outfit{f' ({desc})' if desc else ''} — clothing only, not another person.")
+                f"{tags} {shows} an outfit{f' ({desc})' if desc else ''} — clothing only, not another person.")
             saved_lines["retention"].append(
                 f"{tags} (outfit): fully_preserved - the garments, their cut, colour and details.")
         elif pack["role"] == "location":
             saved_lines["definitions"].append(
-                f"{tags} shows the location{f' ({desc})' if desc else ''} this shot takes place in — "
+                f"{tags} {shows} the location{f' ({desc})' if desc else ''} this shot takes place in — "
                 "its setting and architecture, not another person.")
             saved_lines["retention"].append(f"{tags} (location): fully_preserved - the setting shown there.")
         else:
             saved_lines["definitions"].append(
-                f"{tags} shows an object{f' ({desc})' if desc else ''} — keep its shape, materials and details.")
+                f"{tags} {shows} an object{f' ({desc})' if desc else ''} — keep its shape, materials and details.")
             saved_lines["retention"].append(f"{tags} (item): fully_preserved - the object shown there.")
     # One person and one outfit is the case worth resolving ourselves: say who wears it, in that subject's own
     # definition. With nobody or several to choose from, the outfit stays a reference the shots can name.
