@@ -670,7 +670,8 @@ export class DirectorWindow {
       extra_lora_3: "Global LoRA 3", extra_lora_4: "Global LoRA 4", extra_lora_3_strength: "Global LoRA 3 strength",
       extra_lora_4_strength: "Global LoRA 4 strength",
       fl2va_model: "First/Last model", ref2va_model: "Reference model", text_encoder: "Text encoder", pdmd_lora: "PDMD LoRA",
-      omni_model: "FastH3 Omni model", flex_ref_lora: "Pika H3 Flex LoRA, Reference", flex_fl_lora: "Pika H3 Flex LoRA, First/Last" };
+      omni_model: "FastH3 Omni model", flex_ref_lora: "Pika H3 Flex LoRA, Reference", flex_fl_lora: "Pika H3 Flex LoRA, First/Last",
+      platos_key: "Plato's Key", platos_key_file: "Plato's Key file" };
     const name = (k) => { const n = k.split(":")[1]; return NAMES[n] || n.replace(/_/g, " "); };
     const val = (v) => (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v).split(/[\\/]/).pop().replace(/\.safetensors$/i, ""));
     // two numbers side by side with the same decimals (0.75 → 1.00, not 0.75 → 1)

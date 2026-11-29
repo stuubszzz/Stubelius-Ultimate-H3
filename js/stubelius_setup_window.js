@@ -449,9 +449,40 @@ class SetupWindow {
         h("div.su-mbody", h("b", title), sel,
           h("div.su-mbadges", tag ? badge(tag, "ac") : null, size ? badge(fmtBytes(size)) : null, isPreview && v !== "off" ? badge("while sampling") : null,
             h("div.sh3-spacer"), h("span.su-state", { class: state === "Missing" ? "bad" : state === "Off" ? "off" : null }, h("i"), state)))));
+      if (name === "text_encoder") { const pk = this.platosKeyCard(m); if (pk) grid.appendChild(pk); }
     }
     panel.appendChild(grid);
     return panel;
+  }
+
+  // Plato's Key: a smaller text encoder in place of H3's 32B, through a key made for it. One switch and the key's
+  // file; the text encoder card above holds the smaller encoder. Only drawn when the Models node has the widgets.
+  platosKeyCard(m) {
+    const on = widget(m, "platos_key"), file = widget(m, "platos_key_file");
+    if (!on || !file) return null;
+    const opts = file.options?.values || ["none"];
+    const v = file.value;
+    const keys = opts.filter((o) => o !== "none");
+    const state = !on.value ? "Off" : !keys.length ? "No keys" : v === "none" || !opts.includes(v) ? "Pick a key" : "On";
+    const bad = on.value && state !== "On";
+    const sel = select(opts, v, (x) => this.setM("platos_key_file", x), "su-file");
+    sel.title = String(v || "");
+    sel.disabled = !on.value;
+    const te = String(widgetValue(m, "text_encoder", "")).split(/[\\/]/).pop().toLowerCase();
+    const k = String(v || "").toLowerCase();
+    // a key is made for one encoder: qwen3.5 2b, qwen3.5 9b, gemma4 e4b ... warn when the names don't line up
+    const fam = (n) => (n.match(/qwen3\.?[58][_ -]?(0\.8|2|4|9|27)b|gemma[_ -]?4[_ -]?(e2b|e4b|12b|31b|26b)|inkling/) || [""])[0].replace(/[_ -]/g, "");
+    const still32 = on.value && /32b/.test(te) && !/qwen3\.?5|qwen3\.?8|gemma|inkling/.test(te);   // H3's own encoder left in
+    const mismatch = on.value && state === "On" && (still32 || (fam(k) && fam(te) && fam(k) !== fam(te)));
+    return h("div.su-mcard", { class: bad || mismatch ? "missing" : null, dataset: { card: "platos_key" } },
+      h("span.sh3-ico.ac.su-mic", icon("lock", 18)),
+      h("div.su-mbody",
+        h("div.su-pkhead", h("b", "Plato's Key · smaller text encoder"), toggle(!!on.value, (x) => this.setM("platos_key", x), "Plato's Key")),
+        sel,
+        h("div.sh3-muted.su-pknote", still32 ? "The text encoder above is still H3's own 32B: pick the key's smaller encoder"
+          : mismatch ? `This key is made for ${fam(k)}, the text encoder above is ${fam(te)}`
+          : on.value ? "Pick the key's own encoder as the text encoder above" : "Off: H3's own text encoder"),
+        h("div.su-mbadges", h("div.sh3-spacer"), h("span.su-state", { class: bad || mismatch ? "bad" : state === "Off" ? "off" : null }, h("i"), state))));
   }
 
   lorasPanel() {
@@ -755,6 +786,8 @@ function injectSetupStyles() {
 .sh3-u .su-mcard.missing{border-color:rgba(var(--bad),.55)}
 .sh3-u .su-mic{width:38px;height:38px;border-radius:11px}
 .sh3-u .su-mbody{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1}
+.sh3-u .su-pkhead{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.sh3-u .su-pknote{font-size:11px;line-height:1.3}
 .sh3-u .su-file{height:28px;border:0;background-color:transparent;padding:0 22px 0 0;font-family:var(--fm);font-size:11.5px;font-weight:400;color:var(--text3);
   width:100%;background-position:right 2px center}
 .sh3-u .su-file:hover{color:var(--text)}

@@ -352,6 +352,26 @@ class StubeliusH3Output:
 # ---------------------------------------------------------------- Models
 
 _BASE, _PATCHED, _AUX = {}, {}, {}
+
+# Plato's Key: a smaller text encoder stands in for H3's Qwen3-VL-32B through a calibrated key
+# (alisson-anjos/ComfyUI-H3-Text-Encoders, keys at huggingface.co/Alissonerdx/TE-PK-Minimax-H3). Their node does the
+# projection; this pack only runs it on the encoder it loads. The keys live in models/clip_projections (their folder),
+# which extra_model_paths.yaml can point elsewhere as "clip_projections".
+PLATOS_KEY_NODE = "PlatosKeyPatchCLIP"
+PLATOS_KEY_FOLDER = "clip_projections"
+PLATOS_KEY_HELP = ("Plato's Key needs the ComfyUI-H3-Text-Encoders nodes (github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) "
+                   "and a key in models/clip_projections (huggingface.co/Alissonerdx/TE-PK-Minimax-H3), with the "
+                   "text encoder the key was made for picked as the text encoder (for example qwen3.5_9b with "
+                   "minimax_h3_32b_pk_lora_qwen3.5_9b)")
+if PLATOS_KEY_FOLDER not in folder_paths.folder_names_and_paths:
+    folder_paths.add_model_folder_path(PLATOS_KEY_FOLDER, os.path.join(folder_paths.models_dir, PLATOS_KEY_FOLDER))
+
+
+def _platos_keys():
+    try:
+        return [f for f in folder_paths.get_filename_list(PLATOS_KEY_FOLDER) if f.lower().endswith(".safetensors")]
+    except Exception:
+        return []
 _PREVIEW_ERRORS = set()     # a failed live preview is logged once per error, not on every chunk
 
 
@@ -490,7 +510,20 @@ class H3Models:
         if ("clip", name) not in _AUX:
             loader = "CLIPLoaderGGUF" if name.lower().endswith(".gguf") else "CLIPLoader"
             _AUX[("clip", name)] = _run(loader, clip_name=name, type="minimax")[0]
-        return _AUX[("clip", name)]
+        key = self.cfg.get("platos_key_file")
+        if not key:
+            return _AUX[("clip", name)]
+        if ("clip", name, key) not in _AUX:
+            if _cls(PLATOS_KEY_NODE) is None:
+                raise RuntimeError("[StubeliusH3Models] " + PLATOS_KEY_HELP)
+            path = folder_paths.get_full_path(PLATOS_KEY_FOLDER, key)
+            if not path:
+                raise RuntimeError(f"[StubeliusH3Models] Plato's Key '{key}' isn't in models/{PLATOS_KEY_FOLDER}")
+            log.info("[StubeliusH3Models] Plato's Key: %s stands in for H3's text encoder through %s", name, key)
+            _AUX[("clip", name, key)] = _run(PLATOS_KEY_NODE, clip=_AUX[("clip", name)], key_file=key,
+                                             key_path_override=path, strength=1.0, apply_to_pooled=False,
+                                             inject_token0_sink=True)[0]
+        return _AUX[("clip", name, key)]
 
     def _vae(self, name):
         if ("vae", name) not in _AUX:
@@ -515,6 +548,8 @@ def _prune(cfg):
     for k in [k for k in _PATCHED if k[1] != key]:
         _PATCHED.pop(k)
     aux = {("clip", cfg["text_encoder"]), ("vae", cfg["video_vae"]), ("vae", cfg["audio_vae"])}
+    if cfg.get("platos_key_file"):
+        aux.add(("clip", cfg["text_encoder"], cfg["platos_key_file"]))
     for k in [k for k in _AUX if k not in aux]:
         _AUX.pop(k)
 
@@ -589,6 +624,13 @@ class StubeliusH3Models:
                     "tooltip": "Used for every chunk when the Setup mode is TurboH3: the First/Last model distilled to "
                                "4 steps (huggingface.co/Kijai/MiniMax-H3_comfy, diffusion_models/"
                                "minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors). Only loaded in that mode."}),
+                # Plato's Key: last again, so older workflows keep every value in its place
+                "platos_key": ("BOOLEAN", {"default": False, "tooltip":
+                    "Run a smaller text encoder in place of H3's Qwen3-VL-32B through a Plato's Key: pick that "
+                    "encoder as the text encoder and its key below. Needs the ComfyUI-H3-Text-Encoders nodes."}),
+                "platos_key_file": (["none"] + _platos_keys(), {"default": "none", "tooltip":
+                    "The key in models/clip_projections made for the text encoder picked above "
+                    "(huggingface.co/Alissonerdx/TE-PK-Minimax-H3). Used only with Plato's Key on."}),
             },
         }
 
@@ -612,8 +654,13 @@ class StubeliusH3Models:
         return True
 
     def run(self, setup, pdmd_lora="none", omni_model="none", flex_ref_lora="none", flex_fl_lora="none",
-            turboh3_model="none", **cfg):
+            turboh3_model="none", platos_key=False, platos_key_file="none", **cfg):
         cfg["speedup_strength"] = float(setup["speedup_strength"])
+        if platos_key:
+            # only on puts the key in the settings, so the takes kept with H3's own encoder stay found
+            if not platos_key_file or platos_key_file == "none" or _cls(PLATOS_KEY_NODE) is None:
+                raise ValueError("[StubeliusH3Models] " + PLATOS_KEY_HELP)
+            cfg["platos_key_file"] = platos_key_file
         for i in EXTRA_ONLY_IN_USE:
             name, strength = cfg.pop(f"extra_lora_{i}", "none"), cfg.pop(f"extra_lora_{i}_strength", 1.0)
             if name and name != "none":
