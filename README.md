@@ -18,6 +18,9 @@ Once the pack is installed it also appears in ComfyUI under **Workflow → Brows
 
 ## What's new in 0.17.1
 
+- **Plato's Key: a smaller text encoder in place of the 32B.** A switch in the Setup window runs Qwen3.5 9B (9.75 GB)
+  or 2B (4.55 GB) through a small key, so the 27 GB encoder never loads
+  ([Plato's Key](#platos-key-a-smaller-text-encoder)).
 - **One character, outfits swapped.** A saved reference now keeps its pictures and says what it is (character,
   outfit, location, item): save the character once, an outfit for each look, and swap the chip
   ([One character, outfits swapped](#one-character-outfits-swapped)).
@@ -675,6 +678,30 @@ was spoken word for word and no frame we checked broke. It kept the café woman'
 0.82 against 0.85) and a rooftop runner moved less (motion 3.3 against 7.5). It was trained on first-frame clips only,
 and in First + Last Frame clips of 6.6 s it reached both keyframes, as every arm did.
 
+## Plato's Key: a smaller text encoder
+
+H3 reads the prompt with a 27 GB text encoder (Qwen3-VL 32B). Alissonerdx's
+[Plato's Keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3) are small adapters that turn what a smaller
+encoder reads into what H3 expects from the 32B. Turn on **Plato's Key** in the Setup window, under the text encoder,
+pick the key, and pick the matching encoder as the text encoder.
+
+| Text encoder (`models/text_encoders`) | Key (`models/clip_projections`) |
+|---|---|
+| `qwen3.5_9b_int8_convrot.safetensors` (9.75 GB) | [`minimax_h3_32b_pk_lora_qwen3.5_9b.safetensors`](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/resolve/main/qwen3.5/minimax_h3_32b_pk_lora_qwen3.5_9b.safetensors) (368 MB) |
+| [`qwen3.5_2b_bf16.safetensors`](https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_2b_bf16.safetensors) (4.55 GB) | [`minimax_h3_32b_pk_lora_qwen3.5_2b.safetensors`](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/resolve/main/qwen3.5/minimax_h3_32b_pk_lora_qwen3.5_2b.safetensors) (170 MB) |
+
+- It needs the [ComfyUI-H3-Text-Encoders](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) node pack
+  (GPL-3.0). The switch says so when the pack is missing.
+- The window warns when the switch is on and the 32B is still the text encoder, or when the key is for another encoder.
+- These keys read words only. In First/Last Frame mode H3 still gets the frames through the video itself; the
+  text encoder just doesn't look at them. The key's maker also has an experimental vision key for the 9B
+  (`minimax_h3_32b_pk_lora_vision_qwen3.5_9b.safetensors`) that reads the pictures too.
+- With the switch off nothing changes, and your takes made before are still found.
+
+Measured on an RTX 5090 (6 s clips, two seeds, a Reference shot with words only and a First Frame shot): with the 9B
+and the 2B every line was spoken word for word, and in a blind scoring the takes scored within a few points of the
+32B's (2B: 47.5 and 50 of 50, 32B: 49.5 and 45.5). Speech can start a little later than with the 32B.
+
 ## Flow shift
 
 **Video shift** and **Audio shift**, under the fine-tuning in the Setup window, decide where the sampler spends its
@@ -728,6 +755,7 @@ Load the workflow and use Manager → **Install Missing Custom Nodes**, or insta
 | [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) | Quality polish at 1.5x (zhangccccc's H3 latent upscaler, model below) |
 | [ComfyUI-DLSS5-Enhancer](https://github.com/Blueforcer/ComfyUI-DLSS5-Enhancer) | DLSS5 upscaler |
 | [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF) | GGUF models |
+| [ComfyUI-H3-Text-Encoders](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) | Plato's Key (a smaller text encoder) |
 | [ComfyUI-Spectrum-MiniMax-H3](https://github.com/xmarre/ComfyUI-Spectrum-MiniMax-H3) | Spectrum option |
 | [Comfyui-PlagueKind-Nodes](https://github.com/PlagueKind/Comfyui-PlagueKind-Nodes) | H3 cache option |
 
