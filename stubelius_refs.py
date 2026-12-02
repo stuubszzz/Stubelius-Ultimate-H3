@@ -286,7 +286,9 @@ class Saved:
 
     def stamp(self):
         """What the takes key needs: every named pack's identity, role and strength."""
-        return [[p["file"], p["role"], p["strength"], list(p["key"][1:])] for p in self.named]
+        return [[p["file"], p["role"], p["strength"], list(p["key"][1:])]
+                + ([p.get("short_edge"), p.get("join")] if (p.get("short_edge") or p.get("join")) else [])
+                for p in self.named]
 
 
 def _split(refs):
