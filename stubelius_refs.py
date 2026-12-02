@@ -208,6 +208,9 @@ class Saved:
         for entry in entries or []:
             if not isinstance(entry, dict) or entry.get("enabled") is False or not entry.get("file"):
                 continue
+            if entry.get("refmix"):             # a RefMix entry (stubelius_refmix.py): its own pictures and latents
+                self._add_refmix(entry, named)
+                continue
             path = _refmods.find(entry.get("file"))
             if path is None:
                 self.latent_only.append(entry)          # refmods logs the missing file and skips it
@@ -241,6 +244,29 @@ class Saved:
             })
         if budget:
             self._budget()       # Reference mode's 9 slots; fl_named shares its own room out instead
+
+    def _add_refmix(self, entry, named):
+        from . import stubelius_refmix as _refmix
+        path = entry["refmix"]
+        try:
+            pics, latents = _refmix.entry_tensors(path, entry["entry"])
+        except Exception as err:
+            log.warning("[StubeliusRefs] RefMix entry %s couldn't be read (%s): left out", entry.get("file"), err)
+            return
+        if not pics:
+            return
+        cap = int(entry.get("max_pictures") or len(pics))
+        pics, latents = pics[:cap], latents[:cap]
+        stat = os.stat(path)
+        pack = {"file": entry["file"], "name": str(entry.get("label") or entry["entry"]), "role": entry["role"],
+                "description": str(entry.get("description") or "").strip(), "strength": 1.0,
+                "pictures": pics, "latents": latents,
+                "key": (os.path.abspath(path), stat.st_size, int(stat.st_mtime), entry["entry"]),
+                "short_edge": None, "join": None, "wearer": entry.get("wearer")}
+        if named:
+            self.named.append(pack)
+        else:       # First/Last Frame mode: the latent path, as a RefMod file without pictures rides it
+            self.latent_only.append({"refmix_pack": pack})
 
     def _budget(self):
         """H3 takes 9 reference pictures. Characters first, then outfits, then the rest; what doesn't fit is said
@@ -281,14 +307,21 @@ class Saved:
 
     def latent_blocks(self):
         """The named packs on the latent path instead of in picture slots — for a chunk with no reference tags to
-        put them in (a hybrid chunk): the same blocks, by the same code, as a file saved without its pictures."""
-        return _refmods.blocks([{"file": p["file"], "strength": p["strength"]} for p in self.named])
+        put them in (a hybrid chunk): the same blocks, by the same code, as a file saved without its pictures.
+        RefMix entries (no file of their own) are made from the latents they carry."""
+        files = [p for p in self.named if len(p["key"]) < 4]
+        return (_refmods.blocks([{"file": p["file"], "strength": p["strength"]} for p in files])
+                + refmix_blocks([p for p in self.named if len(p["key"]) >= 4]))
 
     def stamp(self):
         """What the takes key needs: every named pack's identity, role and strength."""
-        return [[p["file"], p["role"], p["strength"], list(p["key"][1:])]
+        rows = [[p["file"], p["role"], p["strength"], list(p["key"][1:])]
                 + ([p.get("short_edge"), p.get("join")] if (p.get("short_edge") or p.get("join")) else [])
+                + ([len(p["pictures"]), p.get("wearer")] if len(p["key"]) >= 4 else [])
                 for p in self.named]
+        rows += [["refmix", e["refmix_pack"]["file"], list(e["refmix_pack"]["key"][1:]), len(e["refmix_pack"]["pictures"])]
+                 for e in self.latent_only if isinstance(e, dict) and "refmix_pack" in e]
+        return rows
 
 
 def _split(refs):
@@ -359,3 +392,21 @@ def fl_named(entries, frames_in_text, max_pictures=MAX_PICTURE_SLOTS):
         parts.append(f"{said} {words.format(d=desc)}")
     line = ("Reference pictures: " + "; ".join(parts) + ".") if parts else ""
     return pictures, line, dropped
+
+
+def refmix_blocks(packs):
+    """Latent-path reference blocks for RefMix entries (First/Last Frame mode, a hybrid chunk): one block per entry,
+    its pictures stacked as frames, as a RefMod file's latent is."""
+    out = []
+    for pack in packs or []:
+        pack = pack.get("refmix_pack", pack)
+        lats = [z for z, _ in pack.get("latents") or [] if z is not None]
+        if not lats:
+            continue
+        latent = torch.cat(lats, dim=2)
+        t, h, w = latent.shape[2], latent.shape[3], latent.shape[4]
+        block = {"kind": "video" if t > 1 else "image", "latent_h": int(h), "latent_w": int(w), "latent": latent}
+        if t > 1:
+            block.update(latent_t=int(t), ref_audio_t=0, audio_latent=None)
+        out.append(block)
+    return out
