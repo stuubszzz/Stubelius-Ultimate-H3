@@ -1640,6 +1640,7 @@ class MuseMinimaxDirector:
                     (char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index,
                      saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs)
                     log.info("[StubeliusRefMix] chunk %d uses %s", chunk_idx + 1, ", ".join(refmix_use))
+                    named_latent_blocks = None      # this chunk's own saved references, on a hybrid chunk too
                 chunk_len_seconds = chunk_lengths[chunk_idx]
                 visible_chunk_length = align_frame_count(max(5, round(chunk_len_seconds * 24)))
                 # Lip Sync runs on the finished video's own clock: this chunk's first new frame
