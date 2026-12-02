@@ -85,8 +85,13 @@ def image_blocks(vae, ref_images, out_width, out_height, ref_image_size, ref_lat
         if image is None:
             continue
         h, w = int(image.shape[1]), int(image.shape[2])
-        tw, th = target_size(w, h, out_width, out_height, ref_image_size)
         ready = saved.get(name) or {}
+        if ready.get("short_edge"):     # proto/refmix: this picture's own size, never up, at most core's 2048
+            scale = min(1.0, min(int(ready["short_edge"]), REF_IMAGE_SHORT_EDGE) / min(w, h))
+            tw = max(CANVAS_MULTIPLE, round(w * scale / CANVAS_MULTIPLE) * CANVAS_MULTIPLE)
+            th = max(CANVAS_MULTIPLE, round(h * scale / CANVAS_MULTIPLE) * CANVAS_MULTIPLE)
+        else:
+            tw, th = target_size(w, h, out_width, out_height, ref_image_size)
         if ready.get("latent") is not None and tuple(ready.get("size") or ()) == (tw, th):
             latent = ready["latent"]
             if report is not None:
@@ -229,6 +234,10 @@ class Saved:
                 "strength": _refmods._strength(entry),
                 "pictures": pics, "latents": latents,
                 "key": (os.path.abspath(path), stat.st_size, int(stat.st_mtime)),
+                # proto/refmix: a short edge of its own for this pack's pictures (else the render's ref_image_size),
+                # and a character pack that adds its pictures to another character's subject instead of a new one
+                "short_edge": int(entry.get("ref_short_edge") or 0) or None,
+                "join": str(entry.get("join") or "").strip() or None,
             })
         if budget:
             self._budget()       # Reference mode's 9 slots; fl_named shares its own room out instead
@@ -266,7 +275,7 @@ class Saved:
             latent, size = pack["latents"][i] if i < len(pack["latents"]) else (None, None)
             if latent is None:
                 continue
-            out[slot] = {"latent": latent, "size": size, "strength": pack["strength"],
+            out[slot] = {"latent": latent, "size": size, "strength": pack["strength"], "short_edge": pack.get("short_edge"),
                          "key": (*pack["key"], i), "what": f"{pack['name']} ({pack['role']})"}
         return out
 

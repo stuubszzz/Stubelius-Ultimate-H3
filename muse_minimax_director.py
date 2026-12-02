@@ -701,7 +701,8 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
     # Saved references with their pictures: <Picture N> slots after the typed characters, in the order
     # stubelius_refs.Saved put them in (characters, then outfits, then locations and items).
     saved_slots = []
-    saved_lines = {"definitions": [], "retention": []}
+    saved_lines = {"definitions": [], "retention": [], "subjects_by_file": {}}
+    joinable, joined = {}, {}
     wearers = list(subject_number_by_char_index.values())
     outfit_tags, saved_notes, dropped = [], [], list(getattr(saved, "dropped", []) or [])
     for pack in (saved.named if saved is not None else []):
@@ -719,13 +720,18 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         tags = " and ".join(f"`<Picture {n}>`" for n in numbers)
         shows = "shows" if len(numbers) == 1 else "show"
         desc = pack["description"]
-        if pack["role"] == "character":
+        if pack["role"] == "character" and pack.get("join") in joinable:
+            # proto/refmix: more pictures of a character already defined (e.g. face close-ups): the same subject
+            subject_n = joinable[pack["join"]]
+            joined.setdefault(subject_n, []).extend(numbers)
+            saved_lines["subjects_by_file"][pack["file"]] = subject_n
+        elif pack["role"] == "character":
             subject_n = len(subject_lines) + 1
             who = desc or "the person shown there"
             subject_lines.append(f"<Subject {subject_n}> is {who} (from {tags}).")
-            if len(numbers) > 1:
-                # said after the outfit clause below, so the sentence stays about the person
-                saved_notes.append((subject_n, f"{tags} are the same person."))
+            joinable[pack["file"]] = joinable[pack["name"]] = subject_n
+            saved_lines["subjects_by_file"][pack["file"]] = subject_n
+            joined.setdefault(subject_n, []).extend(numbers)
             retention_meta.append((subject_n, numbers[0], "fully_preserved"))
             wearers.append(subject_n)
         elif pack["role"] == "outfit":
@@ -743,6 +749,14 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
             saved_lines["definitions"].append(
                 f"{tags} {shows} an object{f' ({desc})' if desc else ''} — keep its shape, materials and details.")
             saved_lines["retention"].append(f"{tags} (item): fully_preserved - the object shown there.")
+    for subject_n, numbers in joined.items():
+        line = subject_lines[subject_n - 1]
+        all_tags = " and ".join(f"`<Picture {n}>`" for n in numbers)
+        line = re.sub(r"\(from [^)]*\)\.$", f"(from {all_tags}).", line)
+        subject_lines[subject_n - 1] = line
+        if len(numbers) > 1:
+            # said after the outfit clause below, so the sentence stays about the person
+            saved_notes.append((subject_n, f"{all_tags} are the same person."))
     # One person and one outfit is the case worth resolving ourselves: say who wears it, in that subject's own
     # definition. With nobody or several to choose from, the outfit stays a reference the shots can name.
     if outfit_tags and len(wearers) == 1 and subject_lines:
@@ -1316,6 +1330,8 @@ class MuseMinimaxDirector:
          saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs,
                                                               ref_image_size=ref_image_size)
         subject_count = len(subject_lines)
+        refmix_base = (saved_refs, char_ref_images, subject_lines, subject_retention_meta,
+                       subject_number_by_char_index, saved_slots, saved_lines)
         dialogue_language = (tdata.get("dialogue_language") or "English").strip() or "English"
         background = tdata.get("background")
         # First/Last Frame mode has no sockets of its own — Ref 1 / Ref 2 (the same
@@ -1565,6 +1581,9 @@ class MuseMinimaxDirector:
         # times with different seeds, and the single-pass (non-hunt) path is just
         # calling it once — same code, no duplicated logic between the two.
         def _run_pass(pass_seed, candidate_idx=0):
+            # proto/refmix: a chunk may swap these for its own saved references (restored at each chunk's start)
+            nonlocal saved_refs, char_ref_images, subject_lines, subject_retention_meta
+            nonlocal subject_number_by_char_index, saved_slots, saved_lines
             nonlocal named_latent_blocks   # made once, below, by the first hybrid chunk with saved references
             all_images = []
             chunk_records = []      # Stubelius: every chunk of this take, for the Quality polish
@@ -1608,6 +1627,19 @@ class MuseMinimaxDirector:
             for chunk_idx, chunk_segments in enumerate(buckets):
                 if chunk_idx > plan.last:
                     break           # Stubelius: render_until, or a chunk hunt: the video up to that chunk
+                # proto/refmix: a chunk may name the saved references it uses ("refmods_use": [file, ...]);
+                # the rest of the timeline's saved references sit this chunk out
+                (saved_refs, char_ref_images, subject_lines, subject_retention_meta,
+                 subject_number_by_char_index, saved_slots, saved_lines) = refmix_base
+                refmix_use = None
+                if chunk_idx < len(saved_chunk_settings) and isinstance(saved_chunk_settings[chunk_idx], dict):
+                    refmix_use = saved_chunk_settings[chunk_idx].get("refmods_use")
+                if isinstance(refmix_use, list):
+                    picked = [e for e in (tdata.get("refmods") or []) if isinstance(e, dict) and e.get("file") in refmix_use]
+                    saved_refs = _refs.Saved(picked, named=(mode == MODE_REFERENCE))
+                    (char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index,
+                     saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs)
+                    log.info("[StubeliusRefMix] chunk %d uses %s", chunk_idx + 1, ", ".join(refmix_use))
                 chunk_len_seconds = chunk_lengths[chunk_idx]
                 visible_chunk_length = align_frame_count(max(5, round(chunk_len_seconds * 24)))
                 # Lip Sync runs on the finished video's own clock: this chunk's first new frame
@@ -1964,6 +1996,8 @@ class MuseMinimaxDirector:
                         # ("<Audio N> is the voice-timbre reference for <Subject M> (Sx)")
                         # instead of a generic, unlinked description.
                         paired_subj_n = subject_number_by_char_index.get(ui_idx)
+                        if meta.get("for_ref"):     # proto/refmix: this voice belongs to a saved character
+                            paired_subj_n = saved_lines.get("subjects_by_file", {}).get(meta["for_ref"], paired_subj_n)
                         if a_retention == _lipsync.LIP_SYNC:
                             # Stubelius: Lip Sync used to be written up as a voice-timbre
                             # reference that "guides dialogue delivery without copying the
@@ -2252,6 +2286,8 @@ class MuseMinimaxDirector:
                     recipe.add("before", before_key if reads_before else None)
                     if refmod_stamp:
                         recipe.add("refmods", refmod_stamp)
+                    if isinstance(refmix_use, list):
+                        recipe.add("refmix_use", saved_refs.stamp())
                     take_base = recipe.hexdigest()
                     take = store.find(take_base, chunk_seed, chunk_idx)
                     if take is None:
