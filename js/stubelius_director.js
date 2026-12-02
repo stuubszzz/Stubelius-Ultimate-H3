@@ -137,6 +137,10 @@ export class DirectorWindow {
     parsed.refmods = (Array.isArray(parsed.refmods) ? parsed.refmods : [])
       .filter((e) => e && typeof e.file === "string" && e.file)
       .map((e) => ({ ...e, strength: Math.max(0, Math.min(1, Number(e.strength ?? 1) || 0)) }));
+    // RefMix files (a whole cast in one file, stubelius_refmix.py): names, kept only when there is one
+    const mix = Array.isArray(parsed.refmix) ? parsed.refmix : typeof parsed.refmix === "string" ? [parsed.refmix] : [];
+    parsed.refmix = [...new Set(mix.filter((x) => typeof x === "string" && x))];
+    if (!parsed.refmix.length) delete parsed.refmix;
     if (parsed.source_clip && (typeof parsed.source_clip !== "object" || !parsed.source_clip.file)) delete parsed.source_clip;
     // a render-until or a hunt goes with one prompt only (see queue()); an older one saved with it gets it taken out
     this.hadFlags = "render_until" in parsed || "hunt_chunk" in parsed;
@@ -503,6 +507,33 @@ export class DirectorWindow {
     this.refmods().splice(i, 1);
     this.touchAll();
     this.refresh(["tl", "foot"]);
+  }
+
+  // RefMix files on this video (timeline_data.refmix, names in a refmods folder): the shots call their @labels
+  mixNames() {
+    return Array.isArray(this.timeline.refmix) ? this.timeline.refmix : [];
+  }
+
+  addRefmix(name) {
+    if (!name || this.mixNames().includes(name)) return;
+    this.timeline.refmix = [...this.mixNames(), name];
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
+  }
+
+  removeRefmix(name) {
+    const left = this.mixNames().filter((x) => x !== name);
+    if (left.length) this.timeline.refmix = left;
+    else delete this.timeline.refmix;
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
+  }
+
+  replaceRefmix(from, to) {
+    const list = this.mixNames().map((x) => (x === from ? to : x));
+    this.timeline.refmix = [...new Set(list)];
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
   }
 
   formatTime(seconds) {

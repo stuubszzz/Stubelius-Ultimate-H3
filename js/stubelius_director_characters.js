@@ -51,11 +51,11 @@ export function characterTokens(d) {
 
 // A popover over the anchor when there's no room under it (the lane is the window's last row); anchored by its
 // bottom edge, so a list that gets shorter (the library's search) stays next to the anchor
-function popUp(anchor, content, width) {
+export function popUp(anchor, content, width) {
   return flipUp(anchor, popover(anchor, content, width));
 }
 
-function flipUp(anchor, el) {
+export function flipUp(anchor, el) {
   const root = anchor.closest(".sh3") || document.body;
   const a = anchor.getBoundingClientRect(), r = root.getBoundingClientRect();
   const zoom = r.width / (root.offsetWidth || r.width) || 1;
@@ -319,18 +319,19 @@ export function openMaker(d) {
 }
 
 // the name the node saves it under (stubelius_refmods.py _safe_name)
-function safeName(name) {
+export function safeName(name) {
   const parts = String(name || "").replace(/\\/g, "/").split("/")
     .map((p) => p.replace(/[^A-Za-z0-9 _.()-]/g, "").replace(/^[ .]+|[ .]+$/g, "")).filter(Boolean);
   return parts.join("/") || "character";
 }
 
-function waitFor(promptId) {
+// the maker node's answer: its ui output under `key` (stubelius_refmod; stubelius_refmix for a RefMix)
+export function waitFor(promptId, key = "stubelius_refmod") {
   return new Promise((resolve, reject) => {
     const done = (e) => {
       const det = e.detail || {};
       if (det.prompt_id !== promptId) return;
-      if (e.type === "executed" && det.output?.stubelius_refmod?.[0]) { off(); resolve(det.output.stubelius_refmod[0]); }
+      if (e.type === "executed" && det.output?.[key]?.[0]) { off(); resolve(det.output[key][0]); }
       if (e.type === "execution_error") { off(); reject(new Error(String(det.exception_message || "error").split("\n")[0])); }
       if (e.type === "execution_interrupted") { off(); reject(new Error("stopped")); }
     };
@@ -340,6 +341,7 @@ function waitFor(promptId) {
 }
 
 let styled = false;
+export { injectStyles as characterStyles };
 function injectStyles() {
   if (styled) return;
   styled = true;

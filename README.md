@@ -516,6 +516,32 @@ Fizgig) are tuned for one checkpoint; use them in the mode they were made for. F
 leaves one out, `"role": "outfit"` overrides what the file was saved as); the node
 **Stubelius H3 Make a Character (RefMod)** makes one from pictures in the input folder, with a `role`.
 
+### RefMix (one file for the whole cast)
+
+A RefMix holds a whole cast in one file: characters, each character's looks, locations and items, and a voice
+for a character. The shots call them by label.
+
+- **Make it in the editor:** the Director's **RefMix** row, **+ → Make a RefMix…**. Give each character a label
+  (`Mira`), a description in words and its pictures. Character pictures: the face and head, from a few angles,
+  without a fixed outfit — the clothes come from the looks (when every picture wears the same coat, a look only
+  lands about one time in three). Add looks under a character (`office`: the clothes, one or two pictures),
+  then locations and items. A label starts with a letter and has only letters, digits, `_` and `-`.
+- **Write @labels in the shots:** `@Mira walks into @Cafe`, `@Mira.office sits down`. Type `@` in a shot for the
+  list, or click a label's chip on the RefMix row. `@Mira` alone wears her default look, if she has one.
+- **One look per character per part.** A look change between two parts (chunks) starts a new shot there: a
+  continued shot carries its last frame, and the clothes with it.
+- **A voice per character:** add a voice file (2 to 15 s of that character talking) and the character speaks with it.
+- **Reference mode** gives each label real picture slots (a character becomes a `<Subject N>`, the look is what that
+  subject wears, a place or a thing is a `<Picture N>` the shot names); each chunk only spends H3's 9 slots on what
+  its shots name. **First/Last Frame mode** writes each label's description into the shots instead, and the
+  pictures hold the likeness.
+- **Edit… on the file's chip** changes it: entries whose pictures you don't replace are copied as they are, not
+  encoded again. New pictures for a character drop its saved voice: choose the voice file again.
+
+The file is a `.safetensors` in the refmods folder, next to the RefMods. For scripts, in `timeline_data`:
+`refmix` (`["<name in models/refmods>", ...]`, labels are looked up in every file listed); the node
+**Stubelius H3 Make a RefMix (cast in one file)** makes one from a JSON spec.
+
 ## Voices: a recorded line, a voice sample, Lip Sync
 
 | You have | Where it goes | What the character says |
