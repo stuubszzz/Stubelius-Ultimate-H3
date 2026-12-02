@@ -706,6 +706,17 @@ export function windowOrCompact(nodeType, { name, widgets = [], create, minWidth
   nodeType.prototype.onConfigure = function () {
     const r = onConfigure ? onConfigure.apply(this, arguments) : undefined;
     this._sh3Configured = true;
+    // A workflow saved before a setting existed: its last saved value (the window's own, "") lands on the new
+    // setting, and ComfyUI refuses the run ("value '' not in list"). An empty choice goes back to its default.
+    for (const w of this.widgets || []) {
+      const values = w.options?.values;
+      if (widgets.includes(w.name) && Array.isArray(values) && values.length
+          && (w.value === "" || w.value == null) && !values.includes(w.value)) {
+        const def = nodeType.nodeData?.input?.optional?.[w.name]?.[1]?.default
+          ?? nodeType.nodeData?.input?.required?.[w.name]?.[1]?.default;
+        w.value = values.includes(def) ? def : values[0];
+      }
+    }
     return r;
   };
 
