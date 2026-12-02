@@ -29,6 +29,11 @@ Once the pack is installed it also appears in ComfyUI under **Workflow → Brows
 - **The 1.5x polish picks the 3D latent upscaler by its name.** The same Hugging Face repo also has a 2D model, and
   with both files in `models/latent_upscale_models` the 2D one could be handed to the 3D node. With only the 2D file
   there, a clear message says which file to get.
+- **Reference pictures can stay large.** A new choice in the Setup window, Reference pictures: Render size (as
+  before) or Large. Large keeps each reference picture as big as it is, up to a 2048 px short edge, in the video's
+  shape: character slots, the background and saved references. It helps with small details in wide or full-body
+  pictures. Every step gets slower (about 16% at 1024 px).
+- **Fixed: Reference mode with saved references no longer stops** when a later chunk continues the shot in Hybrid.
 
 ## What's new in 0.17.0
 

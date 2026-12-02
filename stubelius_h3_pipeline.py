@@ -205,6 +205,11 @@ class StubeliusH3Setup:
                     "checkpoint was trained on: LightX2V's 768p turbo LoRAs want 6. Picking a mode sets 12."}),
                 "shift_audio": ("FLOAT", {"default": SHIFT_AUDIO, "min": 0.5, "max": 30.0, "step": 0.5, "tooltip":
                     "The same for the sound. H3's own is 3, and the turbo LoRAs were trained on 3."}),
+                "reference_pictures": (["render size", "large (up to 2048 px)"], {"default": "render size", "tooltip":
+                    "How big H3 sees your reference pictures in Reference mode: character slots, the background and "
+                    "saved references. 'render size' fits them to the video's own size. 'large' keeps them as big as "
+                    "the picture is, up to a 2048 px short edge, for small details in wide or full-body pictures; "
+                    "every step gets slower (about 16% at 1024 px)."}),
             },
         }
 
@@ -214,14 +219,15 @@ class StubeliusH3Setup:
     CATEGORY = "Stubelius"
 
     def run(self, mode, seeds, steps, sampler, scheduler, megapixels, speedup_lora_strength,
-            shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO):
+            shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO, reference_pictures="render size"):
         if mode == FLEX:        # its sigma list goes with these settings: the window locks them, this covers the rest
             f = PRESETS[FLEX]
             steps, sampler, scheduler = f["steps"], f["sampler"], f["scheduler"]
             speedup_lora_strength, shift_video, shift_audio = f["speedup_strength"], f["shift_video"], f["shift_audio"]
         p = dict(mode=mode, steps=steps, sampler=sampler, scheduler=scheduler, megapixels=megapixels,
                  speedup_strength=speedup_lora_strength, seed_count=max(1, min(4, seeds)),
-                 shift_video=float(shift_video), shift_audio=float(shift_audio))
+                 shift_video=float(shift_video), shift_audio=float(shift_audio),
+                 ref_image_size="max" if str(reference_pictures).startswith("large") else "match")
         log.info("[StubeliusH3Setup] %s", p)
         return (p, MODES.index(mode) + 1)
 

@@ -444,6 +444,17 @@ def _resolve_resolution(aspect_ratio: str, megapixels: float, multiple: int):
     return width, height
 
 
+def _ref_fit_size(tensor, target_w: int, target_h: int, ref_image_size: str = "match"):
+    """The size a reference picture (a typed character slot, the background) is fitted to before H3 sees it.
+    'match': the render's own size, as always. 'max': the render's shape, as big as the picture itself allows, up to
+    core's 2048 px short edge (never upscaled), so a large photo keeps its detail."""
+    if ref_image_size != "max" or tensor is None:
+        return target_w, target_h
+    h, w = int(tensor.shape[1]), int(tensor.shape[2])
+    k = min(2048 / min(target_w, target_h), max(1.0, min(w / target_w, h / target_h)))
+    return (max(32, int(target_w * k) // 32 * 32), max(32, int(target_h * k) // 32 * 32))
+
+
 def _fit_image_to_target(tensor: torch.Tensor, target_w: int, target_h: int, method: str) -> torch.Tensor:
     """Resizes an [N,H,W,C] IMAGE tensor to exactly (target_h, target_w) ourselves,
     using one of three standard fit strategies, rather than leaving an aspect-ratio
@@ -630,7 +641,8 @@ def _load_ref_audio_clip(entry: dict, target_sr: int = 44100):
         return None
 
 
-def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_method: str, saved=None):
+def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_method: str, saved=None,
+                              ref_image_size: str = "match"):
     """Character reference images become both H3's ref_images (dense fill-order
     Picture tags, same rule as before — MiniMaxH3ReferenceToVideo assigns <Picture N>
     purely by iteration order over ref_images.values(), confirmed from its own
@@ -672,7 +684,7 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         tensor = _load_character_image(ch)
         if tensor is None:
             continue
-        tensor = _fit_image_to_target(tensor, target_w, target_h, resize_method)
+        tensor = _fit_image_to_target(tensor, *_ref_fit_size(tensor, target_w, target_h, ref_image_size), resize_method)
         slot = len(ref_images)
         ref_images[f"ref_image_{slot}"] = tensor
         picture_n = slot + 1
@@ -1301,7 +1313,8 @@ class MuseMinimaxDirector:
         saved_refs = _refs.Saved(tdata.get("refmods") if isinstance(tdata.get("refmods"), list) else [],
                                  named=(mode == MODE_REFERENCE))
         (char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index,
-         saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs)
+         saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs,
+                                                              ref_image_size=ref_image_size)
         subject_count = len(subject_lines)
         dialogue_language = (tdata.get("dialogue_language") or "English").strip() or "English"
         background = tdata.get("background")
@@ -2023,7 +2036,8 @@ class MuseMinimaxDirector:
                     elif background and (background.get("file") or background.get("image_b64")):
                         tensor = _load_character_image(background)
                         if tensor is not None:
-                            tensor = _fit_image_to_target(tensor, width, height, resize_method)
+                            tensor = _fit_image_to_target(tensor, *_ref_fit_size(tensor, width, height, ref_image_size),
+                                                          resize_method)
                             chunk_ref_images[f"ref_image_{bg_index}"] = tensor
                             bg_picture_n = bg_index + 1
                             bg_subj_n = len(chunk_subject_tags) + 1

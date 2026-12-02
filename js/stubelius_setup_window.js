@@ -26,7 +26,7 @@ const MODES = [
   [TURBOH3, "First/Last Frame only. Its own 4-step model: clean, every word."],
 ];
 const SETUP_WIDGETS = ["mode", "seeds", "steps", "sampler", "scheduler", "megapixels", "speedup_lora_strength",
-  "shift_video", "shift_audio"];
+  "shift_video", "shift_audio", "reference_pictures"];
 const MODEL_CARDS = [
   ["fl2va_model", "Video model · first/last frame", "film", ["diffusion_models", "unet_gguf"]],
   ["ref2va_model", "Video model · reference", "users", ["diffusion_models", "unet_gguf"]],
@@ -402,6 +402,15 @@ class SetupWindow {
       pick("Scheduler", scheds, "scheduler"),
       h("div.su-tune.su-seeds", label("Seeds to compare"),
         seg([[1, "1"], [2, "2"], [3, "3"], [4, "4"]], Number(widgetValue(this.node, "seeds", 1)), (v) => this.setS("seeds", v)))));
+
+    // how big H3 sees the reference pictures (Reference mode): the render's own size, or as big as each picture is
+    if (widget(this.node, "reference_pictures")) {
+      panel.appendChild(h("div.su-tune.su-refsize", { title: "Large keeps small details in wide or full-body " +
+          "reference pictures, up to a 2048 px short edge. Every step gets slower (about 16% at 1024 px)." },
+        label("Reference pictures"),
+        seg([["render size", "Render size"], ["large (up to 2048 px)", "Large"]],
+          widgetValue(this.node, "reference_pictures", "render size"), (v) => this.setS("reference_pictures", v))));
+    }
 
     // the flow shift: H3's own 12 / 3, or what the speed-up LoRA in use was trained on (a mode puts 12 / 3 back)
     if (widget(this.node, "shift_video")) {
