@@ -1552,6 +1552,7 @@ class MuseMinimaxDirector:
         # times with different seeds, and the single-pass (non-hunt) path is just
         # calling it once — same code, no duplicated logic between the two.
         def _run_pass(pass_seed, candidate_idx=0):
+            nonlocal named_latent_blocks   # made once, below, by the first hybrid chunk with saved references
             all_images = []
             chunk_records = []      # Stubelius: every chunk of this take, for the Quality polish
             all_waveform = None
