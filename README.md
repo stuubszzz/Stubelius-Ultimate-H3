@@ -16,6 +16,25 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18
+
+- **RefMix: the whole cast in one file.** Characters, each character's looks, locations, items and a voice per
+  character live in one file, and the shots call them by label: `@Mira walks into @Cafe`, `@Mira.office sits down`.
+  Make one on the Director's new **RefMix** row (**+ → Make a RefMix…**); type `@` in a shot for the list
+  ([RefMix](#refmix-one-file-for-the-whole-cast)).
+  - **Reference mode** gives each label real picture slots: a character becomes a `<Subject N>`, a look is what that
+    subject wears, a place or a thing is a picture the shot names. Each chunk only spends H3's 9 picture slots on
+    what its own shots name.
+  - **A different look per chunk** from the same file. A look change starts a new shot there by itself, since a
+    continued shot carries its clothes.
+  - **Measured** on an RTX 5090: one character with two looks, a 12 s take in two parts, 3 seeds, Reference mode.
+    With face-only character pictures, the look landed 3/3 in both parts (1/3 with pictures that all wore the same
+    coat), and the face held better (match 0.757 and 0.790 against 0.655 and 0.764). With the character's voice
+    file the voice came out near it (pitch 108 Hz against the sample's 114 Hz; 79 Hz without it).
+  - First/Last Frame mode writes each label's description into the shots and the pictures hold the likeness there.
+- **Fixed: "The value for reference_pictures is not available"** when a workflow saved before 0.17.1 was opened:
+  a Setup choice added since the workflow was saved now gets its default.
+
 ## What's new in 0.17.1
 
 - **Plato's Key: a smaller text encoder in place of the 32B.** A switch in the Setup window runs Qwen3.5 9B (9.75 GB)
