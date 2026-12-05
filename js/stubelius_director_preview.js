@@ -3,8 +3,9 @@
 // It plays the latest video the workflow made (the Seed Previews node writes one per seed), a chunk's
 // take while you point at it in the inspector, and the live sampling frames while the Director renders.
 // Under it: play, the time, a scrub bar in chunks (the picked chunk lit) and a filmstrip of the takes.
+// Space (stubelius_director.js) plays / pauses it, or, before there is a video, the song on the timeline.
 import { h, icon, clear, fmtClock } from "./stubelius_ui.js";
-import { viewUrl, pictureUrl } from "./stubelius_director_media.js";
+import { viewUrl, pictureUrl, inputUrl } from "./stubelius_director_media.js";
 
 function b64ToBlob(b64, mime) {
   const bin = atob(b64);
@@ -76,7 +77,8 @@ export function buildPreview(d) {
   const knob = h("div.d-knob");
   const controls = h("div.d-controls", playBtn, time, scrub);
   const film = h("div.d-film");
-  const el = h("div.d-preview", bg, video, live, liveVideo, empty, h("div.d-vig"), tl, tr, controls, film);
+  const song = h("audio.d-pv-song", { preload: "auto" });   // the Lip Sync recording, heard from the playhead
+  const el = h("div.d-preview", bg, video, live, liveVideo, empty, h("div.d-vig"), tl, tr, controls, film, song);
 
   const st = {
     videos: null,         // the Seed Previews' last videos (else the ones saved on that node)
@@ -84,6 +86,8 @@ export function buildPreview(d) {
     saved: null,          // {url, t, playing}: the video as it was when a take was pointed at, to go back to
     pendingT: null,       // the moment the video goes back to, until it has loaded enough to seek
     liveUrl: null,
+    cursor: 0,            // the playhead while there is no video (a ruler click, the song playing)
+    raf: 0,
   };
 
   const mutedPref = () => !!d.node.properties?.sh3_muted;
@@ -112,7 +116,7 @@ export function buildPreview(d) {
     if (video.paused) video.play().catch(() => {});
     else video.pause();
   });
-  video.addEventListener("play", drawPlay);
+  video.addEventListener("play", () => { songStop(); drawPlay(); });
   video.addEventListener("pause", drawPlay);
   video.addEventListener("ended", drawPlay);
   video.addEventListener("loadedmetadata", () => { drawTime(); drawScrub(); });
@@ -176,8 +180,59 @@ export function buildPreview(d) {
   }
 
   function seek(t) {
-    if (!video.src) return;
+    if (!video.src) {
+      st.cursor = Math.max(0, Math.min(d.durationSeconds || t, t));
+      d.onPlayhead?.(st.cursor);
+      if (!song.paused) song.currentTime = songRange()[0] + st.cursor;
+      return;
+    }
     video.currentTime = Math.max(0, Math.min((video.duration || t) - 0.02, t - offset()));
+  }
+
+  // ---- the song on the timeline: the Lip Sync recording (Reference mode), its In..Out part from 0 s on the timeline
+  function songEntry() {
+    if (!d.isReference) return null;
+    return (d.timeline.refAudios || []).find((a) => a && a.retention === "fully_copy" && (a.file || a._blobUrl)) || null;
+  }
+  function songRange() {
+    const rec = songEntry();
+    const from = Number(rec?.trimStartSec) || 0;
+    const to = Number(rec?.trimEndSec ?? rec?.sourceDurationSec) || Infinity;
+    return [from, Math.min(to, from + (d.durationSeconds || Infinity))];
+  }
+  function songStop() {
+    cancelAnimationFrame(st.raf);
+    if (!song.paused) song.pause();
+  }
+  function songTick() {
+    if (song.paused) return;
+    const [from, to] = songRange();
+    if (song.currentTime >= to - 0.02) { songStop(); return; }
+    st.cursor = Math.max(0, song.currentTime - from);
+    d.onPlayhead?.(st.cursor);
+    st.raf = requestAnimationFrame(songTick);
+  }
+  function songToggle() {
+    if (!song.paused) { songStop(); return true; }
+    const rec = songEntry();
+    if (!rec) return false;
+    const url = rec.file ? inputUrl(rec.file) : rec._blobUrl;
+    if (song.dataset.src !== url) { song.src = url; song.dataset.src = url; }
+    const [from, to] = songRange();
+    if (from + st.cursor >= to - 0.05) st.cursor = 0;        // at the end: from the start again
+    song.currentTime = from + st.cursor;
+    song.play().then(() => { cancelAnimationFrame(st.raf); st.raf = requestAnimationFrame(songTick); }).catch(() => {});
+    return true;
+  }
+  // Space: the video when one shows, else the song
+  function toggle() {
+    if (video.src && controls.style.display !== "none") {
+      songStop();
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+      return true;
+    }
+    return songToggle();
   }
 
   // which video plays: a take pointed at, the latest seed preview, or nothing yet
@@ -261,7 +316,7 @@ export function buildPreview(d) {
   function render() {
     // while a render is queued or running, the old video doesn't play: the live frames, or a note, until the new one
     const busy = d.run.state === "queued" || d.run.state === "running";
-    if (busy) { st.hover = null; st.saved = null; st.pendingT = null; }
+    if (busy) { st.hover = null; st.saved = null; st.pendingT = null; songStop(); }
     const src = busy ? null : source();
     const p = poster();
     d.ambient.style.backgroundImage = p ? `url("${p}")` : "none";
@@ -393,7 +448,8 @@ export function buildPreview(d) {
       render();
     },
     onChunk() {},
-    get time() { return currentTime(); },
+    get time() { return video.src ? currentTime() : st.cursor; },
     seek,
+    toggle,
   };
 }
