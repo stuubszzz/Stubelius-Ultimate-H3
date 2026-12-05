@@ -24,18 +24,19 @@ import { characterTokens, fmtTokens } from "./stubelius_director_characters.js";
 import { openSettings, openFileMenu } from "./stubelius_director_settings.js";
 import {
   MAX_CHARACTER_SLOTS, REF_AV_SLOTS, MIN_CUT_SECONDS, MODE_REFERENCE_PREFIX, CARRY, CARRY_IDS, newSeed, OMNI, FLEX,
+  TURBOH3, MODE_INPUT, modeFits, fittingMode,
 } from "./stubelius_director_shared.js";
 
 const { app } = window.comfyAPI.app;
 const { api } = window.comfyAPI.api;
 
-export const VERSION = "0.16.2";
+export const VERSION = "0.18.0";
 export { MAX_CHARACTER_SLOTS, REF_AV_SLOTS, MIN_CUT_SECONDS, MODE_REFERENCE_PREFIX, CARRY, CARRY_IDS, newSeed };
 const OWN_WIDGETS = ["mode", "aspect_ratio", "duration_seconds", "chunk_duration_seconds", "seed",
   "control_after_generate", "timeline_data"];
 const MODES = [   // display order; the Setup node's mode values (and a shorter name where it doesn't fit)
   ["PDMD", "fastest"], ["Speed", "drafts"], ["Hybrid", "fluid"], ["Quality", "finals"], [OMNI, "reference", "Omni"],
-  [FLEX, "sound", "Flex"],
+  [FLEX, "sound", "Flex"], [TURBOH3, "first/last", "TurboH3"],
 ];
 const SIZE_LABEL = { "native (no upscale)": "Native", "720p": "720p", "1080p": "1080p", "2K (1440p)": "2K", "4K (2160p)": "4K" };
 
@@ -136,6 +137,10 @@ export class DirectorWindow {
     parsed.refmods = (Array.isArray(parsed.refmods) ? parsed.refmods : [])
       .filter((e) => e && typeof e.file === "string" && e.file)
       .map((e) => ({ ...e, strength: Math.max(0, Math.min(1, Number(e.strength ?? 1) || 0)) }));
+    // RefMix files (a whole cast in one file, stubelius_refmix.py): names, kept only when there is one
+    const mix = Array.isArray(parsed.refmix) ? parsed.refmix : typeof parsed.refmix === "string" ? [parsed.refmix] : [];
+    parsed.refmix = [...new Set(mix.filter((x) => typeof x === "string" && x))];
+    if (!parsed.refmix.length) delete parsed.refmix;
     if (parsed.source_clip && (typeof parsed.source_clip !== "object" || !parsed.source_clip.file)) delete parsed.source_clip;
     // a render-until or a hunt goes with one prompt only (see queue()); an older one saved with it gets it taken out
     this.hadFlags = "render_until" in parsed || "hunt_chunk" in parsed;
@@ -257,7 +262,44 @@ export class DirectorWindow {
     this.w.mode.value = v;
     this.w.mode.callback?.(v);
     this.touchAll();                 // another model: every chunk's takes are from before
+    this.fitSetupMode(reference);
     this.refresh();
+  }
+
+  // The Setup mode follows the input: FastH3 Omni renders Reference only and TurboH3 First/Last Frame only. A mode that
+  // doesn't fit the new input is remembered for the old one and becomes the one used on this input last time, else
+  // PDMD. Switching back brings it back: also when the mode put in for it (PDMD) renders both inputs, as long as it
+  // wasn't changed in between. The Setup window then shows only the modes for this input.
+  fitSetupMode(reference) {
+    const setup = this.setupNode();
+    const mw = setup && widget(setup, "mode");
+    if (mw) {
+      const mode = mw.value;
+      const to = reference ? "ref" : "fl", from = reference ? "fl" : "ref";
+      setup.properties = setup.properties || {};
+      const byInput = { ...(setup.properties.sh3_mode_by_input || {}) };
+      const own = byInput[to];                              // what this input used last time
+      const auto = setup.properties.sh3_auto_mode;          // the mode put in when the input last changed, and where
+      byInput[from] = mode;                                 // what the input we left used
+      setup.properties.sh3_mode_by_input = byInput;
+      delete setup.properties.sh3_auto_mode;
+      const values = mw.options?.values || [];
+      const set = (next) => {
+        setWidget(setup, "mode", next);                     // its preset follows (stubelius_h3_setup.js)
+        window.dispatchEvent(new CustomEvent("stubelius-setup", { detail: { name: "mode" } }));   // the Output's sizes
+      };
+      if (!modeFits(mode, reference)) {
+        const next = fittingMode(setup, reference, values);
+        set(next);
+        setup.properties.sh3_auto_mode = { mode: next, on: to };
+        toast(this.root, `${mode} renders ${MODE_INPUT[mode] === "ref" ? "Reference" : "First/Last Frame"} only: Setup `
+          + `switched to ${next}. Switch back and ${mode} comes back.`);
+      } else if (auto && auto.on === from && auto.mode === mode && own && own !== mode && values.includes(own)
+                 && modeFits(own, reference)) {
+        set(own);                                           // the one put in for the other input, untouched: undo it
+      }
+    }
+    setup?._sh3?.render?.();
   }
 
   get durationSeconds() {
@@ -467,6 +509,33 @@ export class DirectorWindow {
     this.refresh(["tl", "foot"]);
   }
 
+  // RefMix files on this video (timeline_data.refmix, names in a refmods folder): the shots call their @labels
+  mixNames() {
+    return Array.isArray(this.timeline.refmix) ? this.timeline.refmix : [];
+  }
+
+  addRefmix(name) {
+    if (!name || this.mixNames().includes(name)) return;
+    this.timeline.refmix = [...this.mixNames(), name];
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
+  }
+
+  removeRefmix(name) {
+    const left = this.mixNames().filter((x) => x !== name);
+    if (left.length) this.timeline.refmix = left;
+    else delete this.timeline.refmix;
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
+  }
+
+  replaceRefmix(from, to) {
+    const list = this.mixNames().map((x) => (x === from ? to : x));
+    this.timeline.refmix = [...new Set(list)];
+    this.touchAll();
+    this.refresh(["tl", "insp"]);
+  }
+
   formatTime(seconds) {
     return this.timeline.display_mode === "frames" ? `${Math.round(seconds * 24)}f` : `${seconds.toFixed(1)} s`;
   }
@@ -632,7 +701,8 @@ export class DirectorWindow {
       extra_lora_3: "Global LoRA 3", extra_lora_4: "Global LoRA 4", extra_lora_3_strength: "Global LoRA 3 strength",
       extra_lora_4_strength: "Global LoRA 4 strength",
       fl2va_model: "First/Last model", ref2va_model: "Reference model", text_encoder: "Text encoder", pdmd_lora: "PDMD LoRA",
-      omni_model: "FastH3 Omni model", flex_ref_lora: "Pika H3 Flex LoRA, Reference", flex_fl_lora: "Pika H3 Flex LoRA, First/Last" };
+      omni_model: "FastH3 Omni model", flex_ref_lora: "Pika H3 Flex LoRA, Reference", flex_fl_lora: "Pika H3 Flex LoRA, First/Last",
+      platos_key: "Plato's Key", platos_key_file: "Plato's Key file" };
     const name = (k) => { const n = k.split(":")[1]; return NAMES[n] || n.replace(/_/g, " "); };
     const val = (v) => (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v).split(/[\\/]/).pop().replace(/\.safetensors$/i, ""));
     // two numbers side by side with the same decimals (0.75 → 1.00, not 0.75 → 1)
@@ -911,6 +981,7 @@ export class DirectorWindow {
       const cards = h("div.d-modes");
       for (const [name, tag, short] of MODES) {
         if (!presets[name] && name !== mode) continue;        // a pack from before this mode: not offered
+        if (!modeFits(name, this.isReference) && name !== mode) continue;    // renders the other input only
         const steps = name === mode ? widgetValue(setup, "steps") : presets[name]?.steps;
         cards.appendChild(h("button.d-mode", {
           type: "button", class: name === mode ? "on" : null, title: `${name} mode (Setup): click to switch`,
@@ -926,6 +997,13 @@ export class DirectorWindow {
     if (models) {
       chips.appendChild(h("button.sh3-chip", { type: "button", title: "Turbo LoRA (Setup)", onclick: () => goToStep(1) },
         h("div.sh3-ico.ac", icon("sparkles", 16)), h("div", label("Turbo"), h("div.d-chipval", this.turboLabel(setup, models)))));
+    }
+    // TurboH3 renders First/Last Frame only (an older workflow can hold it in Reference): say so before the render does
+    if (setup && widgetValue(setup, "mode") === TURBOH3 && this.isReference) {
+      chips.appendChild(h("button.sh3-chip.d-warnchip", { type: "button", onclick: () => this.setInputMode(false),
+        title: "TurboH3 mode renders in First/Last Frame mode only: it is the First/Last model, distilled. Click to switch "
+          + "the Director to First/Last Frame, or pick another mode in Setup for Reference." },
+      h("div.sh3-ico", icon("alert", 16)), h("div", label("TurboH3"), h("div.d-chipval", "First/Last only"))));
     }
     // FastH3 Omni renders Reference only: say so before the render does
     if (setup && widgetValue(setup, "mode") === OMNI && !this.isReference) {
@@ -960,6 +1038,7 @@ export class DirectorWindow {
     if (mode === "PDMD") return "PDMD 4-step";
     if (mode === OMNI) return "built in";
     if (mode === FLEX) return "Pika 6-step";
+    if (mode === TURBOH3) return "built in";
     const strength = Number(widgetValue(setup, "speedup_lora_strength", 1));
     if (!strength) return "off";
     const name = String(widgetValue(models, "speedup_lora", "") || "");

@@ -16,6 +16,63 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18
+
+- **RefMix: the whole cast in one file.** Characters, each character's looks, locations, items and a voice per
+  character live in one file, and the shots call them by label: `@Mira walks into @Cafe`, `@Mira.office sits down`.
+  Make one on the Director's new **RefMix** row (**+ → Make a RefMix…**); type `@` in a shot for the list
+  ([RefMix](#refmix-one-file-for-the-whole-cast)).
+  - **Reference mode** gives each label real picture slots: a character becomes a `<Subject N>`, a look is what that
+    subject wears, a place or a thing is a picture the shot names. Each chunk only spends H3's 9 picture slots on
+    what its own shots name.
+  - **A different look per chunk** from the same file. A look change starts a new shot there by itself, since a
+    continued shot carries its clothes.
+  - **Measured** on an RTX 5090: one character with two looks, a 12 s take in two parts, 3 seeds, Reference mode.
+    With face-only character pictures, the look landed 3/3 in both parts (1/3 with pictures that all wore the same
+    coat), and the face held better (match 0.757 and 0.790 against 0.655 and 0.764). With the character's voice
+    file the voice came out near it (pitch 108 Hz against the sample's 114 Hz; 79 Hz without it).
+  - First/Last Frame mode writes each label's description into the shots and the pictures hold the likeness there.
+- **Fixed: "The value for reference_pictures is not available"** when a workflow saved before 0.17.1 was opened:
+  a Setup choice added since the workflow was saved now gets its default.
+
+## What's new in 0.17.1
+
+- **Plato's Key: a smaller text encoder in place of the 32B.** A switch in the Setup window runs Qwen3.5 9B (9.75 GB)
+  or 2B (4.55 GB) through a small key, so the 27 GB encoder never loads
+  ([Plato's Key](#platos-key-a-smaller-text-encoder)).
+- **One character, outfits swapped.** A saved reference now keeps its pictures and says what it is (character,
+  outfit, location, item): save the character once, an outfit for each look, and swap the chip
+  ([One character, outfits swapped](#one-character-outfits-swapped)).
+- **First/Last Frame mode can show the saved pictures to H3**: a switch in the chip's popover, off by default.
+  H3 then also sees the character from every side and the room from other angles, not only the frames.
+- **The 1.5x polish picks the 3D latent upscaler by its name.** The same Hugging Face repo also has a 2D model, and
+  with both files in `models/latent_upscale_models` the 2D one could be handed to the 3D node. With only the 2D file
+  there, a clear message says which file to get.
+- **Reference pictures can stay large.** A new choice in the Setup window, Reference pictures: Render size (as
+  before) or Large. Large keeps each reference picture as big as it is, up to a 2048 px short edge, in the video's
+  shape: character slots, the background and saved references. It helps with small details in wide or full-body
+  pictures. Every step gets slower (about 16% at 1024 px).
+- **Fixed: Reference mode with saved references no longer stops** when a later chunk continues the shot in Hybrid.
+
+## What's new in 0.17.0
+
+- **TurboH3 mode**: thu-ml's TurboH3, the First/Last Frame model distilled as a whole to 4 steps, a checkpoint of its
+  own ([TurboH3 mode](#turboh3-mode)). First/Last Frame mode only.
+- **Setup shows the modes for the Director's input.** First/Last Frame lists the modes that render it (FastH3 Omni
+  left out), Reference the ones that render Reference (TurboH3 left out); the Director's mode buttons follow too.
+  Switching the input moves a mode that can't render it to the one used on that input last time (else PDMD), and
+  switching back brings it back.
+- **RTX Frame Gen** draws the in-between frames by default on new workflows: RTX Medium, RTX High for fast movement
+  ([Frame generation](#frame-generation-rife-or-rtx-frame-gen)). RIFE takes over where RTX can't run.
+- **Cyber yellow**, a seventh look for the windows and the canvas: black, signal yellow and cyan, cut corners,
+  scanlines. Pick it under Look in the Setup window.
+- **A LoRA moved to another folder is still found.** Sorting `models/loras` into subfolders no longer stops a saved
+  workflow with "value not in list": the Models node's LoRA slots and the LoRAs per chunk find the file by its name.
+- **The Output window says why there is no comparison.** The divider needs two videos: the finished one and the
+  winning seed's preview. With one of them missing (not finished yet, no seed preview in the workflow, a file moved,
+  a format the browser can't play such as ProRes) a line on the video says which, and a finished video on its own
+  keeps its own label (it read "Render").
+
 ## What's new in 0.16.2
 
 - **RelayVSR 2x and 4x, two more upscalers in the Output window** (any mode; in Quality mode they take the place of
@@ -122,7 +179,8 @@ Video walkthrough: [Ultimate H3 0.13 on YouTube](https://youtu.be/Xeyb0Y9bvho)
   pick back ([Takes](#takes-render-one-chunk-again)).
 - **How a chunk joins the one before it**: picture and sound, the picture with fresh sound, the last frame only, or a
   **new shot** ([Videos past one chunk](#videos-past-one-chunk)).
-- **Characters from many pictures** (RefMods): make one from 8 to 16 pictures and put it on every chunk
+- **Characters from many pictures** (RefMods): make one from 8 to 16 pictures and put it on every chunk —
+  and save outfits the same way, to swap the look without re-making the character
   ([Characters](#characters-from-many-pictures)).
 - **Output**: any frame rate from 24 to 120, the finished video against the winner in a split view with a loupe, and
   a Last frame card.
@@ -138,10 +196,10 @@ A workflow with the older How to use note gets the window in its place once, whe
 
 | Window | Node | What it holds |
 |---|---|---|
-| **1 Setup** | Stubelius H3 Setup | The six modes: Speed (≈480p, 8 steps), Hybrid (≈540p, 10 steps), Quality (≈768p, 20 steps, no speedup LoRA), PDMD (≈768p in 4 steps), FastH3 Omni (≈768p in 8 steps on its own checkpoint, Reference mode only), Pika H3 Flex (≈768p in 6 steps with its own two LoRAs), and their fine-tuning, the flow shift included; how many seeds to compare (1–4); the models (from the Models node, each with its precision, its size and whether it's on disk); the turbo, PDMD and up to four global LoRAs (strength −9 to 9, for slider LoRAs); attention and low-VRAM switches; the video memory; the look of every window (six themes) |
+| **1 Setup** | Stubelius H3 Setup | The seven modes, those that render the Director's input: Speed (≈480p, 8 steps), Hybrid (≈540p, 10 steps), Quality (≈768p, 20 steps, no speedup LoRA), PDMD (≈768p in 4 steps), FastH3 Omni (≈768p in 8 steps on its own checkpoint, Reference mode only), Pika H3 Flex (≈768p in 6 steps with its own two LoRAs), TurboH3 (≈768p in 4 steps on its own checkpoint, First/Last Frame mode only), and their fine-tuning, the flow shift included; how many seeds to compare (1–4); the models (from the Models node, each with its precision, its size and whether it's on disk); the turbo, PDMD and up to four global LoRAs (strength −9 to 9, for slider LoRAs); attention and low-VRAM switches; the video memory; the look of every window (seven themes) |
 | **2 Director** | Stubelius H3 Director V2 | Reference (Omni) or First/Last Frame mode, shape, length (Extend past one chunk), chunk size, seed, **Render**. A preview of the takes, an inspector for the chunk you pick (how it joins the chunk before it, its shots, style, sound, music, **LoRAs per chunk**, its **takes**), a timeline (keyframes with up to eight **middle frames** or a **clip to continue**, shots, **sounds and clips** pinned at a second, chunks, **characters** made from many pictures) and, in Reference mode, the cast and reference clips |
 | **3 Seeds** | Stubelius Seed Previews | Every seed side by side and in sync, with the Output's de-stutter, as the finished video will move. Solo a seed's sound, an A/B split, loop a chunk. Hints where a take may need a look (held frames redrawn, a nearly silent take), never a ranking. **Pick** the winner, or pick chunk by chunk |
-| **4 Output** | Stubelius H3 Finish | The winner against the finished video (a divider to drag, a 2× loupe), the finish step by step, the Output node's settings: final resolution per mode (Speed up to 2K, the other modes up to 4K; exact short side, portrait too), any frame rate from 24 to 120 (above 24 RIFE draws the in-between frames), RTX VSR, DLSS5 + Color Lock, Regenerate 2K or RelayVSR 2x / 4x, Quality polish (1.5x or 2x), **de-stutter**, a continued clip in front of the video or not. Then the saved file with its loudness, **Open folder**, and the latest results. A change here re-runs only the finish, from cache |
+| **4 Output** | Stubelius H3 Finish | The winner against the finished video (a divider to drag, a 2× loupe), the finish step by step, the Output node's settings: final resolution per mode (Speed up to 2K, the other modes up to 4K; exact short side, portrait too), any frame rate from 24 to 120 (above 24 RIFE or RTX Frame Gen draws the in-between frames), RTX VSR, DLSS5 + Color Lock, Regenerate 2K or RelayVSR 2x / 4x, Quality polish (1.5x or 2x), **de-stutter**, a continued clip in front of the video or not. Then the saved file with its loudness, **Open folder**, and the latest results. A change here re-runs only the finish, from cache |
 
 Behind the windows, collapsed: **Stubelius H3 Models** and **Stubelius H3 Output** (the windows edit
 them), **Stubelius Theme**, **Stubelius Live Preview** (watch the Director and the Quality polish
@@ -392,8 +450,8 @@ A character can be made from many pictures of it, saved once and given to every 
   `models/refmods` next to your `loras` folder), with a contact sheet of its pictures. **+ → Add a saved
   character** picks one from that folder; the library shows where it is.
 - Click a character for its **strength** (below 100% its pictures are blurred, not hidden: a looser
-  likeness), to switch it off, or to remove it. **Add it to chunk N's first shot** types its
-  description into that shot: H3's text side never sees the pictures, so say who it is in words too.
+  likeness), for **It is** (character, outfit, location or item — see below), to switch it off, or to
+  remove it. **Add it to chunk N's first shot** types its description into that shot.
 - **What it does.** The pictures ride H3's own reference path, the one a Reference (Omni) picture
   takes, in every chunk and in both modes. In First/Last Frame mode, where H3 otherwise has only the
   first and last frame and the words, a character holds the face that words alone don't. In Reference
@@ -443,12 +501,65 @@ design picture in the cast scored 0.74 and 0.74 (140 s), the character 0.76 and 
 0.74 (180 s): the second chunk continues from the first one's frames, and those carried the cast
 picture's face as well.
 
+### One character, outfits swapped
+
+A saved reference now keeps the pictures it was made from, next to the latent, and says what it is for:
+a **character**, an **outfit**, a **location** or an **item** (the chip's **It is** row, or the Make
+dialog's). That makes the swap worth having: save the character once, save each outfit once, and change
+the look by swapping one chip.
+
+- In Reference (Omni) mode the saved pictures take H3's own `<Picture N>` slots, so the shots can name
+  them. The Director writes the definitions itself: the character becomes one `<Subject N>` citing every
+  picture it was saved with, and with one person and one outfit in the lane it writes "wearing the outfit
+  in `<Picture N>`" into that subject's own definition. An outfit, location or item never becomes a second
+  person. With two people in the lane, say in the shot who wears what.
+- **It costs no second encode.** The latent saved with each picture is used as it is whenever the render
+  uses that picture at the size it was saved at — on every chunk, and on the next render too. A picture
+  H3 would resize (a reference larger in area than the video, or **max** reference sizing) is encoded once
+  and kept for the rest of the session.
+- In First/Last Frame mode a saved reference holds the likeness on the latent path, as before. Switch on
+  **Show the saved pictures to H3** (click a chip; one switch for the whole video, off by default) and its pictures
+  also go to the text side, after the first/last/middle frames: up to 9 pictures in all, shared in turn between the
+  saved references (characters first, then outfits, locations, items; each one's pictures picked evenly from
+  front to back), and the prompt gets a line saying what each picture shows (a person, an outfit, the room from
+  other angles). FL2VA was not trained with reference pictures in its text, so it stays a switch. A Hybrid chunk
+  never gets them.
+- Files saved by an earlier version, and ones made by the other packs, have no pictures of their own: they keep
+  working on the latent path in both modes. Make one again to use it as an outfit.
+
 The files are [ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)'s RefMods:
-ones made with that pack load here, and the other way round. Tuned RefMods (made with shootthesound's
+ones made with that pack load here, and the other way round (the pictures and the role are extra keys it
+ignores). Tuned RefMods (made with shootthesound's
 Fizgig) are tuned for one checkpoint; use them in the mode they were made for. For scripts, in `timeline_data`:
 `refmods` (`[{"file": "<name in models/refmods, or a path>", "strength": 1.0}]`, `"enabled": false`
-leaves one out); the node **Stubelius H3 Make a Character (RefMod)** makes one from pictures in the
-input folder.
+leaves one out, `"role": "outfit"` overrides what the file was saved as); the node
+**Stubelius H3 Make a Character (RefMod)** makes one from pictures in the input folder, with a `role`.
+
+### RefMix (one file for the whole cast)
+
+A RefMix holds a whole cast in one file: characters, each character's looks, locations and items, and a voice
+for a character. The shots call them by label.
+
+- **Make it in the editor:** the Director's **RefMix** row, **+ → Make a RefMix…**. Give each character a label
+  (`Mira`), a description in words and its pictures. Character pictures: the face and head, from a few angles,
+  without a fixed outfit — the clothes come from the looks (when every picture wears the same coat, a look only
+  lands about one time in three). Add looks under a character (`office`: the clothes, one or two pictures),
+  then locations and items. A label starts with a letter and has only letters, digits, `_` and `-`.
+- **Write @labels in the shots:** `@Mira walks into @Cafe`, `@Mira.office sits down`. Type `@` in a shot for the
+  list, or click a label's chip on the RefMix row. `@Mira` alone wears her default look, if she has one.
+- **One look per character per part.** A look change between two parts (chunks) starts a new shot there: a
+  continued shot carries its last frame, and the clothes with it.
+- **A voice per character:** add a voice file (2 to 15 s of that character talking) and the character speaks with it.
+- **Reference mode** gives each label real picture slots (a character becomes a `<Subject N>`, the look is what that
+  subject wears, a place or a thing is a `<Picture N>` the shot names); each chunk only spends H3's 9 slots on what
+  its shots name. **First/Last Frame mode** writes each label's description into the shots instead, and the
+  pictures hold the likeness.
+- **Edit… on the file's chip** changes it: entries whose pictures you don't replace are copied as they are, not
+  encoded again. New pictures for a character drop its saved voice: choose the voice file again.
+
+The file is a `.safetensors` in the refmods folder, next to the RefMods. For scripts, in `timeline_data`:
+`refmix` (`["<name in models/refmods>", ...]`, labels are looked up in every file listed); the node
+**Stubelius H3 Make a RefMix (cast in one file)** makes one from a JSON spec.
 
 ## Voices: a recorded line, a voice sample, Lip Sync
 
@@ -467,6 +578,21 @@ input folder.
   chunk follows it and the finished video plays the file itself, with nothing generated under it.
   **Transcribe → Insert as timed shots** types its words into the shots. A line on the Sound lane is one
   sound at its second, in a video whose other sound H3 makes.
+
+## Frame generation: RIFE or RTX Frame Gen
+
+Above 24 fps, and for de-stutter, the in-between frames are drawn by **RIFE 4.7** or by NVIDIA's **RTX Frame Gen**
+(the Video Frame Generation effect of NVIDIA's VFX SDK, in the same `nvidia-vfx` package as RTX VSR). Pick it in the
+Output window under **Frame generation**: RIFE, RTX High, RTX Medium or RTX Low. A new workflow starts on RTX Medium;
+use RTX High for fast movement. A workflow saved before 0.17 without the setting keeps RIFE.
+
+- **RTX Frame Gen runs on RTX 40 series cards and newer.** Chosen anywhere else, or without `nvidia-vfx` 0.2, RIFE
+  draws the frames and the log says why. The pack keeps hard cuts clean itself for both.
+- **Measured** on an RTX 5090: real 24 fps clips with every 2nd (or 4th) frame left out, each drawer drawing the missing
+  frames, compared with the real ones. RTX High came out as close as RIFE or closer on live action (up to 0.7 dB PSNR),
+  at about RIFE's speed; RTX Medium about 1 dB closer than RIFE on a 2.5D clip; RTX Low three to four times faster
+  than RIFE, a little further off. 24 to 60 fps on an 8 s clip at 1344x768: RIFE 10.7 s, RTX High 11.4 s, RTX Low 3.9 s.
+- NVIDIA's models are under the NVIDIA Open Model License (commercially usable; NVIDIA claims no rights in the output).
 
 ## De-stutter
 
@@ -581,6 +707,51 @@ in two chunks, 3 seeds each, the same prompts, pictures, voice clip and seeds):
 PDMD's and none of FastH3 Omni's. On a Finish it cleared them: 71 held frames down to 1 in a 24 s video, 18 down to 0 in an
 8 s First/Last Frame take. Three other First/Last Frame takes, of 15 s, held none.
 
+## TurboH3 mode
+
+**TurboH3** renders on thu-ml's [TurboH3](https://huggingface.co/Kijai/MiniMax-H3_comfy/tree/main/diffusion_models)
+(TurboDiffusion), MiniMax H3's First/Last Frame model distilled as a whole to 4 steps: a checkpoint of its own, so no
+speedup LoRA goes on top. It renders at the Quality size (≈768p) and the Output upscaler takes it to 1080p, 2K or 4K.
+There is no polish in this mode.
+
+- **First/Last Frame mode only.** TurboH3 is the First/Last model; it has no Reference model, so in Reference the
+  Setup window doesn't offer it (and an older workflow that holds it gets a warning in the Director).
+- **Every chunk renders on it,** Extend past one chunk included. The global LoRAs and LoRAs per chunk go on top of it.
+- **Its maker's settings:** Euler on the simple schedule, 4 steps, H3's 12 / 3. The steps stay yours to change.
+- **Setup:** download `minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors` (21 GB) from
+  [Kijai/MiniMax-H3_comfy](https://huggingface.co/Kijai/MiniMax-H3_comfy/tree/main/diffusion_models) into
+  `models/diffusion_models` and pick it as the **TurboH3** model in the Setup window.
+
+Measured on an RTX 5090 in First Frame mode against the other 4-step speed-ups (1344x768, 15 s, one seed per shot, the
+same pictures and prompts): the same ~81 s per step as PDMD's LoRA, so a 15 s clip renders in about 345 s. Every line
+was spoken word for word and no frame we checked broke. It kept the café woman's face a little less than PDMD (face match
+0.82 against 0.85) and a rooftop runner moved less (motion 3.3 against 7.5). It was trained on first-frame clips only,
+and in First + Last Frame clips of 6.6 s it reached both keyframes, as every arm did.
+
+## Plato's Key: a smaller text encoder
+
+H3 reads the prompt with a 27 GB text encoder (Qwen3-VL 32B). Alissonerdx's
+[Plato's Keys](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3) are small adapters that turn what a smaller
+encoder reads into what H3 expects from the 32B. Turn on **Plato's Key** in the Setup window, under the text encoder,
+pick the key, and pick the matching encoder as the text encoder.
+
+| Text encoder (`models/text_encoders`) | Key (`models/clip_projections`) |
+|---|---|
+| `qwen3.5_9b_int8_convrot.safetensors` (9.75 GB) | [`minimax_h3_32b_pk_lora_qwen3.5_9b.safetensors`](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/resolve/main/qwen3.5/minimax_h3_32b_pk_lora_qwen3.5_9b.safetensors) (368 MB) |
+| [`qwen3.5_2b_bf16.safetensors`](https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_2b_bf16.safetensors) (4.55 GB) | [`minimax_h3_32b_pk_lora_qwen3.5_2b.safetensors`](https://huggingface.co/Alissonerdx/TE-PK-Minimax-H3/resolve/main/qwen3.5/minimax_h3_32b_pk_lora_qwen3.5_2b.safetensors) (170 MB) |
+
+- It needs the [ComfyUI-H3-Text-Encoders](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) node pack
+  (GPL-3.0). The switch says so when the pack is missing.
+- The window warns when the switch is on and the 32B is still the text encoder, or when the key is for another encoder.
+- These keys read words only. In First/Last Frame mode H3 still gets the frames through the video itself; the
+  text encoder just doesn't look at them. The key's maker also has an experimental vision key for the 9B
+  (`minimax_h3_32b_pk_lora_vision_qwen3.5_9b.safetensors`) that reads the pictures too.
+- With the switch off nothing changes, and your takes made before are still found.
+
+Measured on an RTX 5090 (6 s clips, two seeds, a Reference shot with words only and a First Frame shot): with the 9B
+and the 2B every line was spoken word for word, and in a blind scoring the takes scored within a few points of the
+32B's (2B: 47.5 and 50 of 50, 32B: 49.5 and 45.5). Speech can start a little later than with the 32B.
+
 ## Flow shift
 
 **Video shift** and **Audio shift**, under the fine-tuning in the Setup window, decide where the sampler spends its
@@ -588,7 +759,7 @@ steps: a higher shift spends more of them on the rough shapes and motion, a lowe
 H3's own is 12 / 3, and every mode starts there: picking a mode puts it back.
 
 Render on the shift a speed-up LoRA or checkpoint was trained on. LightX2V's 768p turbo LoRAs were trained on 6 / 3;
-its 544p turbo LoRAs, PDMD's 4 steps, FastH3 Omni and Pika H3 Flex on 12 / 3. When the turbo LoRA in use is one of LightX2V's, the window says
+its 544p turbo LoRAs, PDMD's 4 steps, FastH3 Omni, Pika H3 Flex and TurboH3 on 12 / 3. When the turbo LoRA in use is one of LightX2V's, the window says
 which shift it was trained on and offers it in one click.
 
 - A take made on another shift is a new take: the ones made before stay in Takes.
@@ -634,6 +805,7 @@ Load the workflow and use Manager → **Install Missing Custom Nodes**, or insta
 | [Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler) | Quality polish at 1.5x (zhangccccc's H3 latent upscaler, model below) |
 | [ComfyUI-DLSS5-Enhancer](https://github.com/Blueforcer/ComfyUI-DLSS5-Enhancer) | DLSS5 upscaler |
 | [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF) | GGUF models |
+| [ComfyUI-H3-Text-Encoders](https://github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) | Plato's Key (a smaller text encoder) |
 | [ComfyUI-Spectrum-MiniMax-H3](https://github.com/xmarre/ComfyUI-Spectrum-MiniMax-H3) | Spectrum option |
 | [Comfyui-PlagueKind-Nodes](https://github.com/PlagueKind/Comfyui-PlagueKind-Nodes) | H3 cache option |
 
@@ -649,6 +821,7 @@ Official files from [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/Mini
 | `models/loras` | `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` |
 | `models/loras` | for PDMD mode: [`lora_model_0.safetensors`](https://huggingface.co/pdmd2026/pdmd_4NFE_lora/resolve/main/lora_model_0.safetensors) from pdmd2026/pdmd_4NFE_lora, any name |
 | `models/diffusion_models` | for FastH3 Omni mode: [`fasth3_omniref_8step_pruned_int8_convrot.safetensors`](https://huggingface.co/FastVideo/FastH3-Omni-Comfy) (22.2 GB, FastVideo) |
+| `models/diffusion_models` | for TurboH3 mode: [`minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Kijai/MiniMax-H3_comfy/resolve/main/diffusion_models/minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors) (21 GB, thu-ml, Kijai's int8) |
 | `models/loras` | for Pika H3 Flex mode: [`pika_h3_flex_ref2va_v1_bf16.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors) and [`pika_h3_flex_fl2va_v1_bf16.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/pika_h3_flex_fl2va_v1_bf16.safetensors) (1.96 GB each, Pika) |
 | `models/vae_approx` | optional live preview: [`taeh3.safetensors`](https://huggingface.co/Kijai/MiniMax-H3-TAE/resolve/main/vae_approx/taeh3.safetensors) (Kijai) |
 | `models/latent_upscale_models` | for the 1.5x Quality polish: [`minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`](https://huggingface.co/zhangccccc/Minimax_h3_latent_Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors) (zhangccccc) |

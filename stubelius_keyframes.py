@@ -111,11 +111,13 @@ class KeyframesToVideo:
     The pictures go to the text encoder in time order (first frame, middle frames, last frame), so they
     are <Picture 1> .. <Picture N> in the prompt, and each one is anchored at its own frame, the way
     ComfyUI's node anchors the first and last frame (the first stretched to the canvas, the others
-    cover-cropped, as there)."""
+    cover-cropped, as there). extra_pictures come after them in the text, numbered on from the frames, and
+    nothing anchors them: saved references the shots name in First/Last Frame mode (stubelius_refs.fl_named),
+    sized the way core sizes a Reference-mode picture (stubelius_refs.target_size, 'match')."""
 
     @classmethod
     def execute(cls, clip, vae, prompt, width, height, length, first_frame=None, last_frame=None,
-                middle_frames=()):
+                middle_frames=(), extra_pictures=()):
         out = EmptyMiniMaxH3LatentAV.execute(width=width, height=height, length=length)
         latent = getattr(out, "result", out)[0]
         frame_count = align_frame_count(max(5, int(length)))
@@ -126,7 +128,13 @@ class KeyframesToVideo:
             anchors.append((int(index), _fit(picture, width, height, "center")))
         if last_frame is not None:
             anchors.append((frame_count - 1, _fit(last_frame, width, height, "center")))
-        tokens = clip.tokenize(prompt, images=[picture for _, picture in anchors])
+        pictures = [picture for _, picture in anchors]
+        if extra_pictures:
+            from .stubelius_refs import target_size
+            for picture in extra_pictures:
+                w, h = target_size(int(picture.shape[2]), int(picture.shape[1]), width, height, "match")
+                pictures.append(_fit(picture, w, h, "disabled"))
+        tokens = clip.tokenize(prompt, images=pictures)
         positive = clip.encode_from_tokens_scheduled(tokens)
         if anchors:
             keyframes = [{"resolved_frame_index": index, "latent": vae.encode(picture)} for index, picture in anchors]
@@ -135,9 +143,21 @@ class KeyframesToVideo:
 
 
 def conditioning(execute, unpack, clip, vae, prompt, width, height, length, first=None, last=None,
-                 middles=(), in_text=False):
+                 middles=(), in_text=False, extra_pictures=()):
     """(positive, latent) for one chunk made from keyframes. middles = [(frame index in the chunk, picture)].
-    `execute` / `unpack` = the caller's node runner (the Director's and the polish's own)."""
+    `execute` / `unpack` = the caller's node runner (the Director's and the polish's own).
+    extra_pictures = pictures the text encoder sees after the keyframes and nothing anchors (saved references
+    named in First/Last Frame mode, stubelius_refs.fl_named): they are numbered after the frames."""
+    if extra_pictures:
+        positive, latent = tuple(unpack(execute(KeyframesToVideo, clip=clip, vae=vae, prompt=prompt, width=width,
+                                                height=height, length=length, first_frame=first, last_frame=last,
+                                                middle_frames=list(middles) if in_text else [],
+                                                extra_pictures=list(extra_pictures)))[:2])
+        if not in_text:
+            for index, picture in middles:
+                positive = unpack(execute(MiniMaxH3AddGuide, positive=positive, latent=latent,
+                                          frame_idx=int(index), vae=vae, image=picture[:1]))[0]
+        return positive, latent
     if not middles:
         return tuple(unpack(execute(MiniMaxH3ImageToVideo, clip=clip, vae=vae, prompt=prompt, width=width,
                                     height=height, length=length, first_frame=first, last_frame=last))[:2])
@@ -152,3 +172,4 @@ def conditioning(execute, unpack, clip, vae, prompt, width, height, length, firs
         positive = unpack(execute(MiniMaxH3AddGuide, positive=positive, latent=latent, frame_idx=int(index),
                                   vae=vae, image=picture[:1]))[0]
     return positive, latent
+

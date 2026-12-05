@@ -92,6 +92,8 @@ from . import stubelius_clip as _clip
 from . import stubelius_cues as _cues
 from . import stubelius_takes as _takes
 from . import stubelius_refmods as _refmods
+from . import stubelius_refs as _refs
+from . import stubelius_refmix as _refmix
 
 log = logging.getLogger(__name__)
 
@@ -443,6 +445,17 @@ def _resolve_resolution(aspect_ratio: str, megapixels: float, multiple: int):
     return width, height
 
 
+def _ref_fit_size(tensor, target_w: int, target_h: int, ref_image_size: str = "match"):
+    """The size a reference picture (a typed character slot, the background) is fitted to before H3 sees it.
+    'match': the render's own size, as always. 'max': the render's shape, as big as the picture itself allows, up to
+    core's 2048 px short edge (never upscaled), so a large photo keeps its detail."""
+    if ref_image_size != "max" or tensor is None:
+        return target_w, target_h
+    h, w = int(tensor.shape[1]), int(tensor.shape[2])
+    k = min(2048 / min(target_w, target_h), max(1.0, min(w / target_w, h / target_h)))
+    return (max(32, int(target_w * k) // 32 * 32), max(32, int(target_h * k) // 32 * 32))
+
+
 def _fit_image_to_target(tensor: torch.Tensor, target_w: int, target_h: int, method: str) -> torch.Tensor:
     """Resizes an [N,H,W,C] IMAGE tensor to exactly (target_h, target_w) ourselves,
     using one of three standard fit strategies, rather than leaving an aspect-ratio
@@ -629,7 +642,8 @@ def _load_ref_audio_clip(entry: dict, target_sr: int = 44100):
         return None
 
 
-def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_method: str):
+def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_method: str, saved=None,
+                              ref_image_size: str = "match"):
     """Character reference images become both H3's ref_images (dense fill-order
     Picture tags, same rule as before — MiniMaxH3ReferenceToVideo assigns <Picture N>
     purely by iteration order over ref_images.values(), confirmed from its own
@@ -641,7 +655,13 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
     (its slot gets replaced by a continuity-anchor Picture on continuation chunks),
     so it isn't part of this function.
 
-    Returns (ref_images, subject_lines, retention_meta, subject_number_by_char_index).
+    Saved references (stubelius_refs.py) are appended after the typed characters: a saved character becomes one
+    <Subject N> citing every picture it was saved with, and a saved outfit, location or item becomes <Picture N>
+    entries the definitions name without turning them into another person — which is what lets one saved character
+    be given a different saved outfit without re-making anything. Their pictures go in at the size they were
+    encoded at (no _fit_image_to_target), so the latent saved with them still fits the slot and costs no encode.
+
+    Returns (ref_images, subject_lines, retention_meta, subject_number_by_char_index, saved_slots, saved_lines).
     subject_number_by_char_index maps a raw characters[] index -> its assigned
     <Subject N> number, used to resolve which subject a CUT's speakerCharIdx refers
     to for (Sx) speaker tagging. retention_meta is (subject_n, picture_n, retention)
@@ -665,7 +685,7 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         tensor = _load_character_image(ch)
         if tensor is None:
             continue
-        tensor = _fit_image_to_target(tensor, target_w, target_h, resize_method)
+        tensor = _fit_image_to_target(tensor, *_ref_fit_size(tensor, target_w, target_h, ref_image_size), resize_method)
         slot = len(ref_images)
         ref_images[f"ref_image_{slot}"] = tensor
         picture_n = slot + 1
@@ -679,7 +699,90 @@ def _build_character_subjects(tdata: dict, target_w: int, target_h: int, resize_
         retention = ch.get("retention") or "fully_preserved"
         retention_meta.append((subject_n, picture_n, retention))
 
-    return ref_images, subject_lines, retention_meta, subject_number_by_char_index
+    # Saved references with their pictures: <Picture N> slots after the typed characters, in the order
+    # stubelius_refs.Saved put them in (characters, then outfits, then locations and items).
+    saved_slots = []
+    saved_lines = {"definitions": [], "retention": [], "subjects_by_file": {}, "pictures_by_file": {}}
+    worn_by = []        # RefMix: (the character's file key, the look's picture tags) — who wears which look is known
+    joinable, joined = {}, {}
+    wearers = list(subject_number_by_char_index.values())
+    outfit_tags, saved_notes, dropped = [], [], list(getattr(saved, "dropped", []) or [])
+    for pack in (saved.named if saved is not None else []):
+        numbers = []
+        for index, picture in enumerate(pack["pictures"]):
+            if len(ref_images) >= MAX_CHARACTER_SLOTS:
+                dropped.append(f"{pack['name']} (no slot left)")
+                break
+            slot = f"ref_image_{len(ref_images)}"
+            ref_images[slot] = picture
+            saved_slots.append((slot, pack, index))
+            numbers.append(len(ref_images))
+        if not numbers:
+            continue
+        tags = " and ".join(f"`<Picture {n}>`" for n in numbers)
+        saved_lines["pictures_by_file"][pack["file"]] = list(numbers)
+        shows = "shows" if len(numbers) == 1 else "show"
+        desc = pack["description"]
+        if pack["role"] == "character" and pack.get("join") in joinable:
+            # proto/refmix: more pictures of a character already defined (e.g. face close-ups): the same subject
+            subject_n = joinable[pack["join"]]
+            joined.setdefault(subject_n, []).extend(numbers)
+            saved_lines["subjects_by_file"][pack["file"]] = subject_n
+        elif pack["role"] == "character":
+            subject_n = len(subject_lines) + 1
+            who = desc or "the person shown there"
+            subject_lines.append(f"<Subject {subject_n}> is {who} (from {tags}).")
+            joinable[pack["file"]] = joinable[pack["name"]] = subject_n
+            saved_lines["subjects_by_file"][pack["file"]] = subject_n
+            joined.setdefault(subject_n, []).extend(numbers)
+            retention_meta.append((subject_n, numbers[0], "fully_preserved"))
+            wearers.append(subject_n)
+        elif pack["role"] == "outfit":
+            if pack.get("wearer"):
+                worn_by.append((pack["wearer"], tags))
+            else:
+                outfit_tags.append(tags)
+            saved_lines["definitions"].append(
+                f"{tags} {shows} an outfit{f' ({desc})' if desc else ''} — clothing only, not another person.")
+            saved_lines["retention"].append(
+                f"{tags} (outfit): fully_preserved - the garments, their cut, colour and details.")
+        elif pack["role"] == "location":
+            saved_lines["definitions"].append(
+                f"{tags} {shows} the location{f' ({desc})' if desc else ''} this shot takes place in — "
+                "its setting and architecture, not another person.")
+            saved_lines["retention"].append(f"{tags} (location): fully_preserved - the setting shown there.")
+        else:
+            saved_lines["definitions"].append(
+                f"{tags} {shows} an object{f' ({desc})' if desc else ''} — keep its shape, materials and details.")
+            saved_lines["retention"].append(f"{tags} (item): fully_preserved - the object shown there.")
+    for subject_n, numbers in joined.items():
+        line = subject_lines[subject_n - 1]
+        all_tags = " and ".join(f"`<Picture {n}>`" for n in numbers)
+        line = re.sub(r"\(from [^)]*\)\.$", f"(from {all_tags}).", line)
+        subject_lines[subject_n - 1] = line
+        if len(numbers) > 1:
+            # said after the outfit clause below, so the sentence stays about the person
+            saved_notes.append((subject_n, f"{all_tags} are the same person."))
+    for wearer, tags in worn_by:
+        subject_n = saved_lines["subjects_by_file"].get(wearer)
+        if subject_n:
+            line = subject_lines[subject_n - 1].rstrip()
+            subject_lines[subject_n - 1] = f"{line[:-1] if line.endswith('.') else line}, wearing the outfit in {tags}."
+    # One person and one outfit is the case worth resolving ourselves: say who wears it, in that subject's own
+    # definition. With nobody or several to choose from, the outfit stays a reference the shots can name.
+    if outfit_tags and len(wearers) == 1 and subject_lines:
+        worn = " and ".join(outfit_tags)
+        line = subject_lines[wearers[0] - 1].rstrip()
+        subject_lines[wearers[0] - 1] = f"{line[:-1] if line.endswith('.') else line}, wearing the outfit in {worn}."
+    elif outfit_tags and len(wearers) != 1:
+        log.info("[StubeliusRefs] %d outfit reference(s) and %d possible wearer(s): the shots have to say who "
+                 "wears what", len(outfit_tags), len(wearers))
+    for subject_n, note in saved_notes:
+        subject_lines[subject_n - 1] = subject_lines[subject_n - 1].rstrip() + " " + note
+    if dropped:
+        log.warning("[StubeliusRefs] H3 takes %d reference pictures; left out: %s",
+                    MAX_CHARACTER_SLOTS, ", ".join(dropped))
+    return ref_images, subject_lines, retention_meta, subject_number_by_char_index, saved_slots, saved_lines
 
 
 def _build_keyframe_alignment_line(has_first: bool, has_last: bool, last_shot_num: int, chunk_duration: float,
@@ -1229,9 +1332,19 @@ class MuseMinimaxDirector:
         if source_clip is not None:
             width, height = _clip.render_size(source_clip, _coerce_locale_float(megapixels, 0.98), multiple)
             log.info("[StubeliusClip] rendering at the clip's shape: %dx%d", width, height)
-        char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index = _build_character_subjects(
-            tdata, width, height, resize_method)
+        # Stubelius: the saved references on the timeline (stubelius_refmods.py). The ones saved with their own
+        # pictures take <Picture N> slots below, so the shots can name them — a saved outfit only works that way;
+        # the ones without pictures keep riding the latent path on every chunk, exactly as before.
+        saved_refs = _refs.Saved(tdata.get("refmods") if isinstance(tdata.get("refmods"), list) else [],
+                                 named=(mode == MODE_REFERENCE))
+        (char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index,
+         saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method, saved_refs,
+                                                              ref_image_size=ref_image_size)
         subject_count = len(subject_lines)
+        refmix_base = (saved_refs, char_ref_images, subject_lines, subject_retention_meta,
+                       subject_number_by_char_index, saved_slots, saved_lines)
+        refmix_cast = _refmix.Cast(tdata.get("refmix") if isinstance(tdata.get("refmix"), list)
+                                   else ([tdata["refmix"]] if tdata.get("refmix") else []))
         dialogue_language = (tdata.get("dialogue_language") or "English").strip() or "English"
         background = tdata.get("background")
         # First/Last Frame mode has no sockets of its own — Ref 1 / Ref 2 (the same
@@ -1275,6 +1388,7 @@ class MuseMinimaxDirector:
         # this must land wherever the character images actually stopped, not at a fixed
         # slot number that only happens to be correct when all 9 character slots are full.
         bg_index = len(char_ref_images)
+        refmix_bg_index = bg_index
 
         # Static reference-image set actually used for <Picture N> tagging on this run's
         # first chunk (character/product photos + background, same dense fill order
@@ -1292,7 +1406,12 @@ class MuseMinimaxDirector:
         # Passing them through lets MuseMinimaxRefine anchor identity during its polish
         # pass in FL mode too (without this, FL-mode refines ran text-only and likeness
         # drifted freely). Purely a passthrough: FL conditioning itself is unchanged.
-        ref_images_used_list.extend(char_ref_images.values())
+        # This output is one IMAGE batch, so it needs one shape: a saved reference keeps its own size in the
+        # conditioning (that is what its saved latent fits) and is fitted only for showing here.
+        ref_images_used_list.extend(
+            picture if (int(picture.shape[1]), int(picture.shape[2])) == (height, width)
+            else _fit_image_to_target(picture, width, height, resize_method)
+            for picture in char_ref_images.values())
         if mode == MODE_REFERENCE:
             if background and (background.get("file") or background.get("image_b64")):
                 bg_tensor = _load_character_image(background)
@@ -1307,10 +1426,19 @@ class MuseMinimaxDirector:
         # chunk hunted, and the takes kept (on disk with a takes_id, in memory for what the candidates share)
         candidate_count = 1 + sum([bool(candidate_2), bool(candidate_3), bool(candidate_4)])
         plan = _takes.Plan(tdata, num_chunks)
-        # Stubelius: saved H3 references (RefMods) on every chunk (stubelius_refmods.py)
-        refmod_entries = tdata.get("refmods") if isinstance(tdata.get("refmods"), list) else []
-        refmod_blocks = _refmods.blocks(refmod_entries)
-        refmod_stamp = _refmods.stamp(refmod_entries) if refmod_blocks else None
+        # Stubelius: saved H3 references (RefMods) on every chunk (stubelius_refmods.py). The ones that took a
+        # <Picture N> slot above are already in the conditioning's own references, so only the rest go here.
+        refmod_blocks = _refmods.blocks(saved_refs.latent_only)
+        refmod_stamp = ((_refmods.stamp(saved_refs.latent_only) if refmod_blocks else [])
+                        + saved_refs.stamp()) or None
+        # Stubelius: First/Last Frame mode can also show the saved references' own pictures to the text encoder, so
+        # the shots can name them (stubelius_refs.fl_named; off unless timeline_data["fl_named_refs"])
+        fl_named_on = (mode == MODE_FIRST_LAST and bool(tdata.get("fl_named_refs"))
+                       and isinstance(tdata.get("refmods"), list) and bool(tdata.get("refmods")))
+        fl_named_cache = {}             # frames the text encoder sees -> (pictures, line, left out)
+        if fl_named_on:
+            refmod_stamp = (refmod_stamp or []) + [["fl_named_refs", True]]
+        named_latent_blocks = None      # made once, the first time a hybrid chunk needs them
         store = _takes.Store(plan, getattr(self, "_takes_models", None), candidate_count)
         self._takes_plan, self._takes_seeds = plan, [None] * 4
         self._takes_times = [None] * 4      # seconds each candidate took (the Seeds window shows them)
@@ -1467,6 +1595,11 @@ class MuseMinimaxDirector:
         # times with different seeds, and the single-pass (non-hunt) path is just
         # calling it once — same code, no duplicated logic between the two.
         def _run_pass(pass_seed, candidate_idx=0):
+            # proto/refmix: a chunk may swap these for its own saved references (restored at each chunk's start)
+            nonlocal saved_refs, char_ref_images, subject_lines, subject_retention_meta
+            nonlocal subject_number_by_char_index, saved_slots, saved_lines
+            nonlocal named_latent_blocks   # made once, below, by the first hybrid chunk with saved references
+            nonlocal bg_index
             all_images = []
             chunk_records = []      # Stubelius: every chunk of this take, for the Quality polish
             all_waveform = None
@@ -1506,9 +1639,56 @@ class MuseMinimaxDirector:
                         shot_openers[k] = middle
                         break
 
+            refmix_looks = {}       # RefMix: the look each character wore in the chunk before
             for chunk_idx, chunk_segments in enumerate(buckets):
                 if chunk_idx > plan.last:
                     break           # Stubelius: render_until, or a chunk hunt: the video up to that chunk
+                # proto/refmix: a chunk may name the saved references it uses ("refmods_use": [file, ...]);
+                # the rest of the timeline's saved references sit this chunk out
+                (saved_refs, char_ref_images, subject_lines, subject_retention_meta,
+                 subject_number_by_char_index, saved_slots, saved_lines) = refmix_base
+                bg_index = refmix_bg_index
+                refmix_use = None
+                chunk_refmix_voices, chunk_refmix_blocks, refmix_new_shot = [], [], False
+                if chunk_idx < len(saved_chunk_settings) and isinstance(saved_chunk_settings[chunk_idx], dict):
+                    refmix_use = saved_chunk_settings[chunk_idx].get("refmods_use")
+                if isinstance(refmix_use, list) or refmix_cast:
+                    picked = [e for e in (tdata.get("refmods") or []) if isinstance(e, dict)
+                              and (not isinstance(refmix_use, list) or e.get("file") in refmix_use)]
+                    mix_rows, mix_labels, mix_voices, mix_looks = [], {}, [], {}
+                    if refmix_cast:
+                        # what this chunk's shots name (@Mira.office, @Cafe), in the slots the typed pictures, the
+                        # other saved references and the continuity anchor leave free
+                        typed = sum(1 for ch in (tdata.get("characters") or [])[:MAX_CHARACTER_SLOTS]
+                                    if ch and (ch.get("file") or ch.get("image_b64")))
+                        mix_rows, mix_labels, mix_voices, mix_looks = refmix_cast.plan(
+                            chunk_segments, room=max(1, MAX_CHARACTER_SLOTS - typed - 1 - len(picked)))
+                    saved_refs = _refs.Saved(picked + mix_rows, named=(mode == MODE_REFERENCE))
+                    (char_ref_images, subject_lines, subject_retention_meta, subject_number_by_char_index,
+                     saved_slots, saved_lines) = _build_character_subjects(tdata, width, height, resize_method,
+                                                                           saved_refs, ref_image_size=ref_image_size)
+                    bg_index = len(char_ref_images)
+                    named_latent_blocks = None      # this chunk's own saved references, on a hybrid chunk too
+                    if refmix_cast:
+                        chunk_segments = _refmix.rewrite(
+                            chunk_segments, mix_labels, saved_lines["subjects_by_file"],
+                            saved_lines["pictures_by_file"], {r["file"]: r["role"] for r in mix_rows},
+                            mode_named=(mode == MODE_REFERENCE),
+                            words=_refmix.words(mix_rows, mix_looks))
+                        if mode == MODE_REFERENCE:
+                            chunk_refmix_voices = mix_voices
+                        else:
+                            chunk_refmix_blocks = _refs.refmix_blocks(
+                                [e for e in saved_refs.latent_only if isinstance(e, dict) and "refmix_pack" in e])
+                        # a character in another look than in the chunk before: a new shot, or the clothes carry over
+                        changed = [k for k, look in mix_looks.items() if k in refmix_looks and refmix_looks[k] != look]
+                        refmix_new_shot = bool(changed) and chunk_idx > 0
+                        refmix_looks.update(mix_looks)
+                        log.info("[StubeliusRefMix] chunk %d: %s%s", chunk_idx + 1,
+                                 ", ".join(mix_labels) or "no labels",
+                                 " (a look changes: new shot)" if refmix_new_shot else "")
+                    else:
+                        log.info("[StubeliusRefMix] chunk %d uses %s", chunk_idx + 1, ", ".join(refmix_use))
                 chunk_len_seconds = chunk_lengths[chunk_idx]
                 visible_chunk_length = align_frame_count(max(5, round(chunk_len_seconds * 24)))
                 # Lip Sync runs on the finished video's own clock: this chunk's first new frame
@@ -1541,6 +1721,8 @@ class MuseMinimaxDirector:
                 # trim and the seam); `carries`: with the carry-over. A new shot does neither.
                 carry_mode = (_carry_mode(saved_chunk_settings[chunk_idx] if chunk_idx < len(saved_chunk_settings) else {})
                               if prev_chunk_images is not None else None)
+                if refmix_new_shot and carry_mode in ("picture_sound", "picture"):
+                    carry_mode = "new_shot"          # RefMix: a new look starts a new shot (stubelius_refmix.py)
                 continues = carry_mode is not None and carry_mode != "new_shot"
                 carries = continues and vae_reencode_carry_test and carry_mode in ("picture_sound", "picture")
                 shot_opener = shot_openers.get(chunk_idx) if carry_mode == "new_shot" else None
@@ -1709,7 +1891,9 @@ class MuseMinimaxDirector:
                     # MiniMax's own six-section reference-mode prompt format — hybrid
                     # chunks and First/Last Frame mode route through MiniMaxH3ImageToVideo,
                     # which has no reference-tag system for the format to apply to.
-                    chunk_subject_lines = list(subject_lines)
+                    # Stubelius: a saved outfit, location or item is named by its own definition line rather than
+                    # becoming a person of its own (stubelius_refs.py)
+                    chunk_subject_lines = list(subject_lines) + list(saved_lines["definitions"])
                     chunk_subject_tags = [f"<Subject {i + 1}>" for i in range(subject_count)]
 
                     # Which shot each <Subject N> tag actually appears in, for this chunk —
@@ -1722,7 +1906,7 @@ class MuseMinimaxDirector:
                         f"<Subject {subject_n}> {_presence_phrase(subject_n, subject_shot_appearances, total_shots)}: "
                         f"{retention} - matches `<Picture {picture_n}>`."
                         for subject_n, picture_n, retention in subject_retention_meta
-                    ]
+                    ] + list(saved_lines["retention"])
                     # Audio entries are tracked in their own lists and appended after every
                     # visual Subject/Picture/Video line at assembly time — per MiniMax's own
                     # worked example, subject_definitions and retention_analysis always list
@@ -1840,7 +2024,7 @@ class MuseMinimaxDirector:
                         )
                         task_flags.add("audio reuse")
                         audio_slot += 1
-                    for clip_audio, meta, ui_idx in user_ref_audios:
+                    for clip_audio, meta, ui_idx in list(user_ref_audios) + list(chunk_refmix_voices):
                         if soundtrack is not None and meta.get("retention") == _lipsync.LIP_SYNC:
                             # Stubelius: fully_copy means "this audio is the clip's whole track",
                             # so a Lip Sync recording goes in as this chunk's own part of it, not
@@ -1863,6 +2047,8 @@ class MuseMinimaxDirector:
                         # ("<Audio N> is the voice-timbre reference for <Subject M> (Sx)")
                         # instead of a generic, unlinked description.
                         paired_subj_n = subject_number_by_char_index.get(ui_idx)
+                        if meta.get("for_ref"):     # proto/refmix: this voice belongs to a saved character
+                            paired_subj_n = saved_lines.get("subjects_by_file", {}).get(meta["for_ref"], paired_subj_n)
                         if a_retention == _lipsync.LIP_SYNC:
                             # Stubelius: Lip Sync used to be written up as a voice-timbre
                             # reference that "guides dialogue delivery without copying the
@@ -1935,7 +2121,8 @@ class MuseMinimaxDirector:
                     elif background and (background.get("file") or background.get("image_b64")):
                         tensor = _load_character_image(background)
                         if tensor is not None:
-                            tensor = _fit_image_to_target(tensor, width, height, resize_method)
+                            tensor = _fit_image_to_target(tensor, *_ref_fit_size(tensor, width, height, ref_image_size),
+                                                          resize_method)
                             chunk_ref_images[f"ref_image_{bg_index}"] = tensor
                             bg_picture_n = bg_index + 1
                             bg_subj_n = len(chunk_subject_tags) + 1
@@ -2035,6 +2222,7 @@ class MuseMinimaxDirector:
                         style_line, shot_lines, soundscape_text, music_text,
                     )
 
+                chunk_fl_pictures = ()      # Stubelius: saved-reference pictures named in First/Last Frame mode
                 if mode != MODE_REFERENCE or use_hybrid_chunk:
                     # Per MiniMax's own base-mode (T2VA/I2VA/FL2VA/L2VA) prompt guide —
                     # no <Subject N> layer here, just the two keyframe images (if any)
@@ -2059,6 +2247,18 @@ class MuseMinimaxDirector:
                                  for index, middle in chunk_middles] if middles_in_text else ())
                     if keyframe_line:
                         keyframe_line += base_continuity_extra
+                    chunk_fl_pictures = ()
+                    if fl_named_on and not use_hybrid_chunk:
+                        frames_in_text = ((chunk_first is not None) + (chunk_last is not None)
+                                          + (len(chunk_middles) if middles_in_text else 0))
+                        if frames_in_text not in fl_named_cache:
+                            fl_named_cache[frames_in_text] = _refs.fl_named(tdata.get("refmods"), frames_in_text)
+                            pics, line, left = fl_named_cache[frames_in_text]
+                            log.info("[StubeliusRefs] First/Last Frame: %d saved picture(s) named after %d frame(s)%s",
+                                     len(pics), frames_in_text, f"; left out: {', '.join(left)}" if left else "")
+                        chunk_fl_pictures, fl_line, _ = fl_named_cache[frames_in_text]
+                        if fl_line:
+                            keyframe_line = f"{keyframe_line} {fl_line}".strip()
                     # Pull the user's own Overall Soundscape / Non-Diegetic Music fields
                     # (now shown in the UI for this mode too, not just Reference) and
                     # append the auto-generated hybrid "no reference audio" note as a
@@ -2137,6 +2337,8 @@ class MuseMinimaxDirector:
                     recipe.add("before", before_key if reads_before else None)
                     if refmod_stamp:
                         recipe.add("refmods", refmod_stamp)
+                    if isinstance(refmix_use, list) or refmix_cast:
+                        recipe.add("refmix_use", saved_refs.stamp())
                     take_base = recipe.hexdigest()
                     take = store.find(take_base, chunk_seed, chunk_idx)
                     if take is None:
@@ -2156,6 +2358,20 @@ class MuseMinimaxDirector:
                             first_frame=chunk_first, last_frame=chunk_last,
                         )
                         chunk_shifted_model = shifted_model_fl2va
+                    elif mode == MODE_REFERENCE and saved_refs.any_named():
+                        # Stubelius: the same references, with the saved pictures' own latents used where they fit
+                        # instead of encoding them again on every chunk (stubelius_refs.py)
+                        out = _refs.conditioning(
+                            _execute_comfy_node, _unpack_node_result,
+                            clip=clip, vae=vae, audio_vae=audio_vae, prompt=chunk_prompt,
+                            width=width, height=height, length=chunk_length, ref_image_size=ref_image_size,
+                            ref_images=chunk_ref_images if chunk_ref_images else None,
+                            ref_videos=chunk_ref_videos if chunk_ref_videos else None,
+                            ref_video_audios=chunk_ref_video_audios if chunk_ref_video_audios else None,
+                            ref_audios=chunk_ref_audios if chunk_ref_audios else None,
+                            ref_latents=saved_refs.slot_latents(saved_slots),
+                        )
+                        chunk_shifted_model = shifted_model
                     elif mode == MODE_REFERENCE:
                         out = _execute_comfy_node(
                             MiniMaxH3ReferenceToVideo,
@@ -2167,15 +2383,16 @@ class MuseMinimaxDirector:
                             ref_audios=chunk_ref_audios if chunk_ref_audios else None,
                         )
                         chunk_shifted_model = shifted_model
-                    elif chunk_middles:
-                        # Stubelius: first frame, middle frames, last frame (stubelius_keyframes.py)
+                    elif chunk_middles or chunk_fl_pictures:
+                        # Stubelius: first frame, middle frames, last frame (stubelius_keyframes.py), and the saved
+                        # references' pictures the shots name (stubelius_refs.fl_named)
                         out = _keyframes.conditioning(
                             _execute_comfy_node, _unpack_node_result,
                             clip=clip, vae=vae, prompt=chunk_prompt,
                             width=width, height=height, length=chunk_length,
                             first=chunk_first, last=chunk_last,
                             middles=[(index, middle["picture"]) for index, middle in chunk_middles],
-                            in_text=middles_in_text,
+                            in_text=middles_in_text, extra_pictures=chunk_fl_pictures,
                         )
                         chunk_shifted_model = shifted_model_fl2va if shifted_model_fl2va is not None else shifted_model
                     else:
@@ -2192,6 +2409,14 @@ class MuseMinimaxDirector:
                     positive, latent = _unpack_node_result(out)[:2]
                     if refmod_blocks:
                         positive = _refmods.attach(positive, refmod_blocks)
+                    if chunk_refmix_blocks:
+                        positive = _refmods.attach(positive, chunk_refmix_blocks)
+                    if use_hybrid_chunk and saved_refs.any_named():
+                        # a hybrid chunk has no reference tags for the picture slots, so the saved references ride
+                        # the latent path on it, as they do in First/Last Frame mode (stubelius_refs.py)
+                        if named_latent_blocks is None:
+                            named_latent_blocks = saved_refs.latent_blocks()
+                        positive = _refmods.attach(positive, named_latent_blocks)
                     if chunk_clips or chunk_sounds:
                         # Stubelius: the sounds and clips on the timeline, pinned at their frames (stubelius_cues.py)
                         positive = _cues.pin(_execute_comfy_node, _unpack_node_result, positive, latent, vae, audio_vae,

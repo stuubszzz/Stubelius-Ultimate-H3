@@ -5,6 +5,7 @@
 // renders it again with a new seed, Hunt renders it with 2, 3 or 4, a click on a take picks it back.
 import { h, icon, clear, seg, button, iconButton, label, menu, slider, toggle, toast } from "./stubelius_ui.js";
 import { CARRY, MIN_CUT_SECONDS, MAX_CHARACTER_SLOTS, isSpeedupLora } from "./stubelius_director_shared.js";
+import { attachLabels } from "./stubelius_director_refmix.js";
 
 const { api } = window.comfyAPI.api;
 
@@ -162,8 +163,11 @@ function cutCard(d, k, chunk, seg, i, secs, chunkSeconds) {
   } else {
     dur = h("span.i-dur.one", { title: "The only shot: as long as the chunk" }, `${secs.toFixed(1)}`);
   }
-  const text = h("textarea.i-cut-text", { rows: 1, placeholder: "What happens in this shot: action, dialogue in quotes, camera move…" });
+  const text = h("textarea.i-cut-text", { rows: 1, placeholder: d.mixNames().length
+    ? "What happens in this shot: action, dialogue in quotes, camera move… Type @ for the RefMix labels"
+    : "What happens in this shot: action, dialogue in quotes, camera move…" });
   text.value = seg.prompt || "";
+  attachLabels(d, text, k, i);
   const grow = () => { text.style.height = "auto"; text.style.height = `${Math.max(24, text.scrollHeight)}px`; };
   let timer = 0;
   const speakers = d.isReference ? speakerRow(d, k, seg) : null;

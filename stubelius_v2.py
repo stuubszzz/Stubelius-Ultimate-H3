@@ -36,10 +36,20 @@ _LORA_SD_CACHE = {}   # (path, mtime) -> state dict, so each file loads once per
 
 
 def _resolve_lora(name):
+    """A LoRA named in a workflow -> its file. A file moved to another folder under models/loras since the workflow was
+    saved (LoRAs sorted into subfolders) is found by its file name: the first one with that name, folders sorted."""
+    if not name or name == "none":
+        return None
     for candidate in (name, name.replace("\\", "/"), name.replace("/", "\\")):
         path = folder_paths.get_full_path("loras", candidate)
         if path:
             return path
+    file = os.path.basename(name.replace("\\", "/")).lower()
+    moved = sorted(n for n in folder_paths.get_filename_list("loras")
+                   if os.path.basename(n.replace("\\", "/")).lower() == file)
+    if moved:
+        log.info("[Stubelius] LoRA '%s' isn't there any more; using '%s' (the same file name)", name, moved[0])
+        return folder_paths.get_full_path("loras", moved[0])
     return None
 
 
@@ -208,12 +218,13 @@ class StubeliusH3DirectorV2(MuseMinimaxDirector):
                              "picture, clip, sound or reference. Type what happens in a shot (or add a picture) "
                              "and render again; without anything to go on H3 makes up a video of its own.")
         _release_held_models()
-        shift_video, shift_audio = SHIFT_VIDEO, SHIFT_AUDIO
+        shift_video, shift_audio, ref_image_size = SHIFT_VIDEO, SHIFT_AUDIO, "match"
         if setup is not None:
             megapixels, steps = setup["megapixels"], setup["steps"]
             sampler_name, scheduler, seed_count = setup["sampler"], setup["scheduler"], setup["seed_count"]
             shift_video = float(setup.get("shift_video", SHIFT_VIDEO))     # a Setup from before 0.14 has none
             shift_audio = float(setup.get("shift_audio", SHIFT_AUDIO))
+            ref_image_size = "max" if setup.get("ref_image_size") == "max" else "match"   # older Setups: match
         if models is not None:
             clip, vae, audio_vae = models.clip(), models.vae(), models.audio_vae()
             # FastH3 Omni mode: one Reference checkpoint for every chunk, so later chunks continue in Reference (from
@@ -262,7 +273,8 @@ class StubeliusH3DirectorV2(MuseMinimaxDirector):
             out = self._execute_v1(mode, model, clip, vae, audio_vae, aspect_ratio, megapixels,
                                    duration_seconds, chunk_duration_seconds, hybrid, carry, seed,
                                    use_override, steps, sampler_name, scheduler, upscale_methods,
-                                   timeline_data, n, model_fl2va, prompt_override, shift_video, shift_audio)
+                                   timeline_data, n, model_fl2va, prompt_override, shift_video, shift_audio,
+                                   ref_image_size)
         except BaseException:
             _hold_run_models(model, model_fl2va)
             raise
@@ -290,12 +302,13 @@ class StubeliusH3DirectorV2(MuseMinimaxDirector):
     def _execute_v1(self, mode, model, clip, vae, audio_vae, aspect_ratio, megapixels,
                     duration_seconds, chunk_duration_seconds, hybrid, carry, seed, use_override,
                     steps, sampler_name, scheduler, upscale_methods, timeline_data, n,
-                    model_fl2va, prompt_override, shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO):
+                    model_fl2va, prompt_override, shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO,
+                    ref_image_size="match"):
         return list(self.execute(
             mode=mode, model=model, clip=clip, vae=vae, audio_vae=audio_vae,
             aspect_ratio=aspect_ratio, megapixels=megapixels, multiple=32, resize_method="crop",
             duration_seconds=duration_seconds, chunk_duration_seconds=chunk_duration_seconds,
-            ref_image_size="match", hybrid_continuation=hybrid, seam_interpolation_frames=2,
+            ref_image_size=ref_image_size, hybrid_continuation=hybrid, seam_interpolation_frames=2,
             vae_reencode_carry_test=carry, vae_reencode_carry_length=39,
             seed=seed, seed_hunt=False, use_prompt_override=use_override,
             steps=steps, sampler_name=sampler_name, scheduler=scheduler,

@@ -8,8 +8,8 @@ Output  decides what comes OUT: final resolution (Speed up to 2K, the other mode
 Models  loads the H3 checkpoints, text encoder and VAEs, and applies the speedup LoRA, extra
         LoRAs and speed/memory patches. It returns a lazy bundle: a checkpoint is only loaded
         when the Director actually needs it (ref2va for Reference, fl2va for First/Last Frame
-        and for Extend; FastH3 Omni for every chunk in its own mode; in Pika H3 Flex mode a Reference
-        video stays on ref2va), so no model switch is needed in the graph.
+        and for Extend; FastH3 Omni for every chunk in its own mode; TurboH3 for every chunk in its own
+        mode; in Pika H3 Flex mode a Reference video stays on ref2va), so no model switch is needed in the graph.
 Finish  turns the Director's takes into the final video with the Output settings: picks the
         WINNER, runs the Quality polish, RIFE to the final FPS, and the upscale (RTX VSR,
         DLSS5 + Color Lock, Regenerate 2K, which renders the take again at 1440p in place of
@@ -36,12 +36,17 @@ from .stubelius_compiler import compiler_paused
 from .stubelius_regen import NAME as REGEN
 from .stubelius_regen import LORAS as REGEN_LORAS, STRENGTH as REGEN_STRENGTH, STRENGTHS as REGEN_STRENGTHS
 from .stubelius_relayvsr import DETAIL as RELAY_DETAIL, NAMES as RELAY
+from .stubelius_rtx_framegen import DEFAULT as FRAME_DEFAULT, ENGINES as FRAME_ENGINES, NEW_DEFAULT as FRAME_NEW
 
 log = logging.getLogger(__name__)
 
 OMNI = "FastH3 Omni"        # the mode, named after its checkpoint ("Reference (Omni)" is the Director's input mode)
 FLEX = "Pika H3 Flex"       # one LoRA per branch (ref2va, fl2va) on H3's own models
-MODES = ["Speed", "Hybrid", "Quality", "PDMD", OMNI, FLEX]
+TURBOH3 = "TurboH3"         # the First/Last model distilled to 4 steps, a checkpoint of its own
+MODES = ["Speed", "Hybrid", "Quality", "PDMD", OMNI, FLEX, TURBOH3]
+# The Director input a mode renders (the rest render both): FastH3 Omni is the Reference model, TurboH3 the First/Last
+# one. The Setup window shows only the modes that fit the Director's input (js/stubelius_director_shared.js MODE_INPUT).
+MODE_INPUT = {OMNI: "ref", TURBOH3: "fl"}
 # H3's own flow shift (ComfyUI's MiniMax H3 default): every mode starts on it, and picking a mode puts it back.
 # Some speed-up LoRAs are trained on another one: LightX2V's 768p turbo LoRAs on 6 / 3 (their model card).
 SHIFT_VIDEO, SHIFT_AUDIO = 12.0, 3.0
@@ -59,6 +64,10 @@ PRESETS = {
     # Pika H3 Flex (Pika, MiniMax-H3 community licence): H3 tuned and distilled to 6 steps, as a LoRA per branch. Its
     # templates' settings: LCM on the 6 steps of FLEX_SIGMAS (the scheduler isn't used), H3's 12 / 3, strength 1
     FLEX:      dict(steps=6,  sampler="lcm",           scheduler="simple", megapixels=0.98, speedup_strength=1.0, **_SHIFT),
+    # TurboH3 (thu-ml's TurboDiffusion, Kijai's int8 file): the whole First/Last model distilled to 4 steps
+    # (DMD, trained on first-frame 768p clips), no LoRA. Its maker's settings: simple 4 on H3's 12 / 3, cfg 1. Our A/B
+    # (11-15): the same ~81 s per step as the LoRAs at 15 s, clean, every word kept, both keyframes hit in First/Last
+    TURBOH3:   dict(steps=4,  sampler="euler",         scheduler="simple", megapixels=0.98, speedup_strength=0.0, **_SHIFT),
 }
 # Comfy's Flex templates (ManualSigmas): Pika's knots 1000/750/500/250/100/40/0 on shift 12. Every chunk samples on these
 FLEX_SIGMAS = [1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0]
@@ -73,6 +82,12 @@ OMNI_REF_ONLY = ("FastH3 Omni mode renders in Reference mode only: FastH3 Omni h
 FLEX_HELP = ("Pika H3 Flex mode needs its two LoRAs, one per branch: download pika_h3_flex_ref2va_v1_bf16.safetensors "
              "and pika_h3_flex_fl2va_v1_bf16.safetensors (1.96 GB each) from huggingface.co/Comfy-Org/MiniMax-H3 (the loras "
              "folder) into models/loras and pick them as flex_ref_lora and flex_fl_lora on the Models node.")
+TURBOH3_HELP = ("TurboH3 mode needs its checkpoint: download minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors "
+                "(21 GB) from huggingface.co/Kijai/MiniMax-H3_comfy (the diffusion_models folder) into "
+                "models/diffusion_models and pick it as turboh3_model on the Models node.")
+TURBOH3_FL_ONLY = ("TurboH3 mode renders in First/Last Frame mode only: TurboH3 is the First/Last model distilled to 4 "
+                   "steps and has no Reference model. Switch the Director to First/Last Frame, or pick another mode for "
+                   "Reference.")
 FLEX_SWAPPED = ("Pika H3 Flex mode: flex_ref_lora and flex_fl_lora are swapped. The two files have the same keys and "
                 "different weights, so each has to go on its own branch: ref2va on flex_ref_lora, fl2va on flex_fl_lora.")
 # The template's "required settings": the checkpoint is trained with VSA (video sparse attention, 10 % of the video
@@ -104,11 +119,12 @@ SIZES_BY_MODE = {
     "PDMD":    ["native (no upscale)", "1080p", "2K (1440p)", "4K (2160p)"],       # the Quality size, no polish
     OMNI:      ["native (no upscale)", "1080p", "2K (1440p)", "4K (2160p)"],       # the same
     FLEX:      ["native (no upscale)", "1080p", "2K (1440p)", "4K (2160p)"],       # the same
+    TURBOH3:   ["native (no upscale)", "1080p", "2K (1440p)", "4K (2160p)"],       # the same
 }
 # a size the mode doesn't offer -> the one it gets instead (switching mode, or an older workflow)
 SIZE_FALLBACK = {"Speed": {"4K (2160p)": "2K (1440p)"}, "Quality": {"720p": "native (no upscale)"},
                  "PDMD": {"720p": "native (no upscale)"}, OMNI: {"720p": "native (no upscale)"},
-                 FLEX: {"720p": "native (no upscale)"}}
+                 FLEX: {"720p": "native (no upscale)"}, TURBOH3: {"720p": "native (no upscale)"}}
 
 
 def _cls(name):
@@ -168,7 +184,8 @@ class StubeliusH3Setup:
                     "(omni_model on the Models node) with its sparse attention, Reference mode only, every "
                     "chunk on it, no polish. Pika H3 Flex: the Quality size in 6 steps with its two LoRAs "
                     "(flex_ref_lora and flex_fl_lora on the Models node), no polish; its steps, sampler, "
-                    "strength and shift are fixed."}),
+                    "strength and shift are fixed. TurboH3: the Quality size in 4 steps on TurboH3 (turboh3_model on "
+                    "the Models node), First/Last Frame mode only, every chunk on it, no polish."}),
                 "seeds": ("INT", {"default": 1, "min": 1, "max": 4, "tooltip":
                     "How many full videos (with sound) to render. Pick one with WINNER on the Finish node "
                     "(WINNER 0 = hold after the seeds)."}),
@@ -188,6 +205,11 @@ class StubeliusH3Setup:
                     "checkpoint was trained on: LightX2V's 768p turbo LoRAs want 6. Picking a mode sets 12."}),
                 "shift_audio": ("FLOAT", {"default": SHIFT_AUDIO, "min": 0.5, "max": 30.0, "step": 0.5, "tooltip":
                     "The same for the sound. H3's own is 3, and the turbo LoRAs were trained on 3."}),
+                "reference_pictures": (["render size", "large (up to 2048 px)"], {"default": "render size", "tooltip":
+                    "How big H3 sees your reference pictures in Reference mode: character slots, the background and "
+                    "saved references. 'render size' fits them to the video's own size. 'large' keeps them as big as "
+                    "the picture is, up to a 2048 px short edge, for small details in wide or full-body pictures; "
+                    "every step gets slower (about 16% at 1024 px)."}),
             },
         }
 
@@ -197,14 +219,15 @@ class StubeliusH3Setup:
     CATEGORY = "Stubelius"
 
     def run(self, mode, seeds, steps, sampler, scheduler, megapixels, speedup_lora_strength,
-            shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO):
+            shift_video=SHIFT_VIDEO, shift_audio=SHIFT_AUDIO, reference_pictures="render size"):
         if mode == FLEX:        # its sigma list goes with these settings: the window locks them, this covers the rest
             f = PRESETS[FLEX]
             steps, sampler, scheduler = f["steps"], f["sampler"], f["scheduler"]
             speedup_lora_strength, shift_video, shift_audio = f["speedup_strength"], f["shift_video"], f["shift_audio"]
         p = dict(mode=mode, steps=steps, sampler=sampler, scheduler=scheduler, megapixels=megapixels,
                  speedup_strength=speedup_lora_strength, seed_count=max(1, min(4, seeds)),
-                 shift_video=float(shift_video), shift_audio=float(shift_audio))
+                 shift_video=float(shift_video), shift_audio=float(shift_audio),
+                 ref_image_size="max" if str(reference_pictures).startswith("large") else "match")
         log.info("[StubeliusH3Setup] %s", p)
         return (p, MODES.index(mode) + 1)
 
@@ -234,7 +257,7 @@ class StubeliusH3Output:
                     "default": "1080p", "per_mode": SIZES_BY_MODE, "fallback": SIZE_FALLBACK, "tooltip":
                     "The sizes follow the Setup mode. Speed: native (≈480p) up to 2K, upscaled. Hybrid: native "
                     "(≈540p) up to 4K, upscaled. Quality: native (≈768p), or 1080p/2K/4K after its polish "
-                    "(and the upscaler for what the polish doesn't reach). PDMD, FastH3 Omni and Pika H3 Flex: native "
+                    "(and the upscaler for what the polish doesn't reach). PDMD, FastH3 Omni, Pika H3 Flex and TurboH3: native "
                     "(≈768p) up to 4K, upscaled. "
                     "The short side lands exactly on the number (portrait too). 4K holds about 100 MB of RAM "
                     "per frame, so keep 4K clips short, especially at high frame rates."}),
@@ -295,6 +318,12 @@ class StubeliusH3Output:
                     "tooltip": "RelayVSR only: how much of the detail its decoder adds on top of a plain enlargement "
                     "is kept. 1 = all of it (ComfyUI's template). Lower keeps faces closer to the take for less new "
                     "detail: at 0.6 the talking faces of our test kept 0.98 same face instead of 0.97."}),
+                # last: optional inputs are saved by position, so a new one goes after all the released ones
+                "frame_generation": (FRAME_ENGINES, {"default": FRAME_NEW, "tooltip":
+                    "What draws the in-between frames, for a frame rate above 24 and for de-stutter: RIFE 4.7 "
+                    "(any GPU), or NVIDIA's RTX Frame Generation (the VFX SDK effect in nvidia-vfx, as RTX VSR; RTX "
+                    "40 series and newer). MEDIUM for most shots, HIGH for fast movement, LOW the fastest. Where RTX "
+                    "can't run, RIFE draws them."}),
             }
         }
 
@@ -305,7 +334,8 @@ class StubeliusH3Output:
 
     def run(self, mode, final_resolution, final_fps, upscaler, quality_polish_strength,
             quality_polish_steps, quality_polish_method, quality_polish_scale="1.5x", clip_in_output=True,
-            de_stutter="auto", regen_strength=REGEN_STRENGTH, regen_lora="auto", relayvsr_detail=RELAY_DETAIL):
+            de_stutter="auto", regen_strength=REGEN_STRENGTH, regen_lora="auto", relayvsr_detail=RELAY_DETAIL,
+            frame_generation=FRAME_DEFAULT):
         mode = max(1, min(len(MODES), int(mode)))
         name = MODES[mode - 1]
         if final_resolution not in SIZES_BY_MODE[name]:
@@ -319,7 +349,8 @@ class StubeliusH3Output:
                  de_stutter=de_stutter if de_stutter in ("auto", "on", "off") else "auto",
                  regen_strength=regen_strength if regen_strength in REGEN_STRENGTHS else REGEN_STRENGTH,
                  regen_lora=regen_lora if regen_lora in REGEN_LORAS else "auto",
-                 relay_detail=max(0.0, min(1.0, float(relayvsr_detail))))
+                 relay_detail=max(0.0, min(1.0, float(relayvsr_detail))),
+                 frame_gen=frame_generation if frame_generation in FRAME_ENGINES else FRAME_DEFAULT)
         log.info("[StubeliusH3Output] %s", o)
         return (o,)
 
@@ -327,6 +358,26 @@ class StubeliusH3Output:
 # ---------------------------------------------------------------- Models
 
 _BASE, _PATCHED, _AUX = {}, {}, {}
+
+# Plato's Key: a smaller text encoder stands in for H3's Qwen3-VL-32B through a calibrated key
+# (alisson-anjos/ComfyUI-H3-Text-Encoders, keys at huggingface.co/Alissonerdx/TE-PK-Minimax-H3). Their node does the
+# projection; this pack only runs it on the encoder it loads. The keys live in models/clip_projections (their folder),
+# which extra_model_paths.yaml can point elsewhere as "clip_projections".
+PLATOS_KEY_NODE = "PlatosKeyPatchCLIP"
+PLATOS_KEY_FOLDER = "clip_projections"
+PLATOS_KEY_HELP = ("Plato's Key needs the ComfyUI-H3-Text-Encoders nodes (github.com/alisson-anjos/ComfyUI-H3-Text-Encoders) "
+                   "and a key in models/clip_projections (huggingface.co/Alissonerdx/TE-PK-Minimax-H3), with the "
+                   "text encoder the key was made for picked as the text encoder (for example qwen3.5_9b with "
+                   "minimax_h3_32b_pk_lora_qwen3.5_9b)")
+if PLATOS_KEY_FOLDER not in folder_paths.folder_names_and_paths:
+    folder_paths.add_model_folder_path(PLATOS_KEY_FOLDER, os.path.join(folder_paths.models_dir, PLATOS_KEY_FOLDER))
+
+
+def _platos_keys():
+    try:
+        return [f for f in folder_paths.get_filename_list(PLATOS_KEY_FOLDER) if f.lower().endswith(".safetensors")]
+    except Exception:
+        return []
 _PREVIEW_ERRORS = set()     # a failed live preview is logged once per error, not on every chunk
 
 
@@ -385,10 +436,12 @@ class H3Models:
 
     def model(self, kind):
         c = self.cfg
-        omni = c.get("omni_model")
+        omni, turbo = c.get("omni_model"), c.get("turboh3_model")
         if omni and kind != "ref":
             raise ValueError("[StubeliusH3Models] " + OMNI_REF_ONLY)
-        name = omni or (c["ref2va_model"] if kind == "ref" else c["fl2va_model"])
+        if turbo and kind == "ref":
+            raise ValueError("[StubeliusH3Models] " + TURBOH3_FL_ONLY)
+        name = omni or turbo or (c["ref2va_model"] if kind == "ref" else c["fl2va_model"])
         key = (kind, self.key)
         if key in _PATCHED:
             return _PATCHED[key]
@@ -463,7 +516,20 @@ class H3Models:
         if ("clip", name) not in _AUX:
             loader = "CLIPLoaderGGUF" if name.lower().endswith(".gguf") else "CLIPLoader"
             _AUX[("clip", name)] = _run(loader, clip_name=name, type="minimax")[0]
-        return _AUX[("clip", name)]
+        key = self.cfg.get("platos_key_file")
+        if not key:
+            return _AUX[("clip", name)]
+        if ("clip", name, key) not in _AUX:
+            if _cls(PLATOS_KEY_NODE) is None:
+                raise RuntimeError("[StubeliusH3Models] " + PLATOS_KEY_HELP)
+            path = folder_paths.get_full_path(PLATOS_KEY_FOLDER, key)
+            if not path:
+                raise RuntimeError(f"[StubeliusH3Models] Plato's Key '{key}' isn't in models/{PLATOS_KEY_FOLDER}")
+            log.info("[StubeliusH3Models] Plato's Key: %s stands in for H3's text encoder through %s", name, key)
+            _AUX[("clip", name, key)] = _run(PLATOS_KEY_NODE, clip=_AUX[("clip", name)], key_file=key,
+                                             key_path_override=path, strength=1.0, apply_to_pooled=False,
+                                             inject_token0_sink=True)[0]
+        return _AUX[("clip", name, key)]
 
     def _vae(self, name):
         if ("vae", name) not in _AUX:
@@ -479,14 +545,17 @@ class H3Models:
 
 def _prune(cfg):
     """Drop cached models this config no longer references, so RAM follows the current setup."""
-    # FastH3 Omni mode renders every chunk on its own checkpoint: the two others (~21 GB each) can go
-    names = {cfg["omni_model"]} if cfg.get("omni_model") else {cfg["ref2va_model"], cfg["fl2va_model"]}
+    # FastH3 Omni and TurboH3 modes render every chunk on their own checkpoint: the two others (~21 GB each) can go
+    own = cfg.get("omni_model") or cfg.get("turboh3_model")
+    names = {own} if own else {cfg["ref2va_model"], cfg["fl2va_model"]}
     for k in [k for k in _BASE if k not in names]:
         _BASE.pop(k)
     key = tuple(sorted(cfg.items()))
     for k in [k for k in _PATCHED if k[1] != key]:
         _PATCHED.pop(k)
     aux = {("clip", cfg["text_encoder"]), ("vae", cfg["video_vae"]), ("vae", cfg["audio_vae"])}
+    if cfg.get("platos_key_file"):
+        aux.add(("clip", cfg["text_encoder"], cfg["platos_key_file"]))
     for k in [k for k in _AUX if k not in aux]:
         _AUX.pop(k)
 
@@ -556,6 +625,18 @@ class StubeliusH3Models:
                 "extra_lora_3_strength": ("FLOAT", {"default": 1.0, "min": -9.0, "max": 9.0, "step": 0.05}),
                 "extra_lora_4": (loras, {"default": "none", "tooltip": "Applies to every chunk, as global LoRAs 1 and 2."}),
                 "extra_lora_4_strength": ("FLOAT", {"default": 1.0, "min": -9.0, "max": 9.0, "step": 0.05}),
+                # TurboH3 (0.17.0): last again, for the same reason
+                "turboh3_model": (["none"] + unets, {"default": _first_match(["none"] + unets, "turboh3"),
+                    "tooltip": "Used for every chunk when the Setup mode is TurboH3: the First/Last model distilled to "
+                               "4 steps (huggingface.co/Kijai/MiniMax-H3_comfy, diffusion_models/"
+                               "minimax_h3_fl2va_turboh3_i2va_pruned_int8_convrot.safetensors). Only loaded in that mode."}),
+                # Plato's Key: last again, so older workflows keep every value in its place
+                "platos_key": ("BOOLEAN", {"default": False, "tooltip":
+                    "Run a smaller text encoder in place of H3's Qwen3-VL-32B through a Plato's Key: pick that "
+                    "encoder as the text encoder and its key below. Needs the ComfyUI-H3-Text-Encoders nodes."}),
+                "platos_key_file": (["none"] + _platos_keys(), {"default": "none", "tooltip":
+                    "The key in models/clip_projections made for the text encoder picked above "
+                    "(huggingface.co/Alissonerdx/TE-PK-Minimax-H3). Used only with Plato's Key on."}),
             },
         }
 
@@ -564,8 +645,28 @@ class StubeliusH3Models:
     FUNCTION = "run"
     CATEGORY = "Stubelius"
 
-    def run(self, setup, pdmd_lora="none", omni_model="none", flex_ref_lora="none", flex_fl_lora="none", **cfg):
+    @classmethod
+    def VALIDATE_INPUTS(cls, speedup_lora="none", extra_lora_1="none", extra_lora_2="none", pdmd_lora="none",
+                        flex_ref_lora="none", flex_fl_lora="none", extra_lora_3="none", extra_lora_4="none"):
+        """The LoRA slots check their file here instead of against the dropdown: a LoRA moved to another folder under
+        models/loras since the workflow was saved is found by its file name (stubelius_v2._resolve_lora), so sorting
+        LoRAs into subfolders doesn't stop a saved workflow with "value not in list"."""
+        from .stubelius_v2 import _resolve_lora
+        for slot, name in (("speedup_lora", speedup_lora), ("extra_lora_1", extra_lora_1), ("extra_lora_2", extra_lora_2),
+                           ("pdmd_lora", pdmd_lora), ("flex_ref_lora", flex_ref_lora), ("flex_fl_lora", flex_fl_lora),
+                           ("extra_lora_3", extra_lora_3), ("extra_lora_4", extra_lora_4)):
+            if isinstance(name, str) and name and name != "none" and _resolve_lora(name) is None:
+                return f"{slot}: LoRA '{name}' isn't in models/loras (nor a file of that name in any folder there)"
+        return True
+
+    def run(self, setup, pdmd_lora="none", omni_model="none", flex_ref_lora="none", flex_fl_lora="none",
+            turboh3_model="none", platos_key=False, platos_key_file="none", **cfg):
         cfg["speedup_strength"] = float(setup["speedup_strength"])
+        if platos_key:
+            # only on puts the key in the settings, so the takes kept with H3's own encoder stay found
+            if not platos_key_file or platos_key_file == "none" or _cls(PLATOS_KEY_NODE) is None:
+                raise ValueError("[StubeliusH3Models] " + PLATOS_KEY_HELP)
+            cfg["platos_key_file"] = platos_key_file
         for i in EXTRA_ONLY_IN_USE:
             name, strength = cfg.pop(f"extra_lora_{i}", "none"), cfg.pop(f"extra_lora_{i}_strength", 1.0)
             if name and name != "none":
@@ -587,6 +688,11 @@ class StubeliusH3Models:
                 raise ValueError("[StubeliusH3Models] " + FLEX_SWAPPED)
             # they replace the turbo LoRA. Only this mode puts the keys in, as with Omni's
             cfg.update(flex_ref_lora=flex_ref_lora, flex_fl_lora=flex_fl_lora, speedup_lora="none")
+        elif setup.get("mode") == TURBOH3:
+            if not turboh3_model or turboh3_model == "none":
+                raise ValueError("[StubeliusH3Models] " + TURBOH3_HELP)
+            # distilled as a whole, like Omni: no speedup LoRA on top. Only this mode puts the key in
+            cfg["turboh3_model"], cfg["speedup_lora"] = turboh3_model, "none"
         _prune(cfg)
         return (H3Models(cfg),)
 
@@ -678,11 +784,12 @@ def _ram_check(images, target, fps, extra_frames=0, upscaled_first=False):
                     "resolution avoids it.", frames, width, height, need / 1e9, total / 1e9)
 
 
-def _to_fps(images, fps):
-    """24 fps frames -> (frames at `fps`, fps): RIFE draws the in-betweens; 24 leaves them as they are."""
+def _to_fps(images, fps, engine=FRAME_DEFAULT):
+    """24 fps frames -> (frames at `fps`, fps): RIFE (or the Output's RTX Frame Gen) draws the in-betweens; 24
+    leaves them as they are."""
     if fps > SOURCE_FPS + 1e-6:
         from .stubelius_rife_fps import StubeliusRIFEToFPS
-        return StubeliusRIFEToFPS().run(images, SOURCE_FPS, fps, "rife47.pth", True, True, 8)
+        return StubeliusRIFEToFPS().run(images, SOURCE_FPS, fps, "rife47.pth", True, True, 8, frame_generation=engine)
     return images, SOURCE_FPS
 
 
@@ -856,7 +963,8 @@ class StubeliusH3Finish:
         # held frames drawn again (stubelius_destutter.py): the take only, before RIFE and the upscale
         from .stubelius_destutter import destutter
         _stage(unique_id, "destutter")
-        images, stutter = destutter(images, o.get("de_stutter", "auto"), label=f"winner {w}: ")
+        images, stutter = destutter(images, o.get("de_stutter", "auto"), label=f"winner {w}: ",
+                                    engine=o.get("frame_gen", FRAME_DEFAULT))
 
         detail = o.get("relay_detail", RELAY_DETAIL)
         fps = SOURCE_FPS
@@ -870,7 +978,7 @@ class StubeliusH3Finish:
         if clip is None:
             if o["fps"] > SOURCE_FPS + 1e-6:
                 _stage(unique_id, "fps")
-            images, fps = _to_fps(images, o["fps"])
+            images, fps = _to_fps(images, o["fps"], o.get("frame_gen", FRAME_DEFAULT))
 
         upscaled = bool(target and target / _short(images) > 1.02)
         if upscaled:
@@ -887,7 +995,7 @@ class StubeliusH3Finish:
                        if target else None)
             _stage(unique_id, "clip")
             images, audio = _with_clip(clip, images, audio, enlarge)
-            images, fps = _to_fps(images, o["fps"])
+            images, fps = _to_fps(images, o["fps"], o.get("frame_gen", FRAME_DEFAULT))
         used = (o["upscaler"] + (" + RTX VSR" if upscaled and early else "") if relaying
                 else ("RTX VSR" if regenerating else o["upscaler"]) if upscaled else "none")
         log.info("[StubeliusH3Finish] mode %d, winner %d, %s -> %dx%d @ %.3g fps, upscaler %s%s",
@@ -999,7 +1107,7 @@ class StubeliusH3Finish:
         return _fit(enhanced, short_side, inplace=private)
 
 
-THEMES = ["Studio slate", "Stuubzzz neon", "Film stock", "Paper light", "Midnight blueprint", "ComfyUI default"]
+THEMES = ["Studio slate", "Stuubzzz neon", "Film stock", "Paper light", "Midnight blueprint", "Cyber yellow", "ComfyUI default"]
 
 
 class StubeliusTheme:
@@ -1077,6 +1185,7 @@ class StubeliusSeedPreviews:
         from .stubelius_destutter import destutter
         from .stubelius_takes import write_mp4
         mode = output.get("de_stutter", "auto")
+        engine = output.get("frame_gen", FRAME_DEFAULT)
         out_dir = folder_paths.get_output_directory()
         folder = os.environ.get("STUBELIUS_PREVIEWS_DIR") or os.path.join(out_dir, *PREVIEWS)
         # the windows play the previews through ComfyUI's /view, which serves the output folder only
@@ -1098,7 +1207,7 @@ class StubeliusSeedPreviews:
             if images is None or i >= takes["count"] or images.shape[0] < 4:
                 out.append(images)            # a seed that wasn't rendered: its empty frames, as before
                 continue
-            frames, report = destutter(images, mode, label=f"seed {i + 1}: ")
+            frames, report = destutter(images, mode, label=f"seed {i + 1}: ", engine=engine)
             out.append(frames)
             name = f"{prefix}_seed{i + 1}.mp4"
             try:
