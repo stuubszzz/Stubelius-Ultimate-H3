@@ -16,6 +16,13 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18.1
+
+- **Space plays and pauses in the Director**, like an editor's timeline. With the pointer over the Director (not
+  typing in a text box), Space plays the preview video, or before a render the song on the timeline (the Lip Sync
+  recording) from the playhead, with the playhead following it. A click on the time ruler moves the playhead even
+  without a video.
+
 ## What's new in 0.18
 
 - **RefMix: the whole cast in one file.** Characters, each character's looks, locations, items and a voice per

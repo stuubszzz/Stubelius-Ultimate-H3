@@ -30,7 +30,7 @@ import {
 const { app } = window.comfyAPI.app;
 const { api } = window.comfyAPI.api;
 
-export const VERSION = "0.18.0";
+export const VERSION = "0.18.1";
 export { MAX_CHARACTER_SLOTS, REF_AV_SLOTS, MIN_CUT_SECONDS, MODE_REFERENCE_PREFIX, CARRY, CARRY_IDS, newSeed };
 const OWN_WIDGETS = ["mode", "aspect_ratio", "duration_seconds", "chunk_duration_seconds", "seed",
   "control_after_generate", "timeline_data"];
@@ -1148,6 +1148,31 @@ export class DirectorWindow {
       target.addEventListener(type, fn);
       (this._off ||= []).push(() => target.removeEventListener(type, fn));
     };
+    // Space plays / pauses, like an editor's timeline: the preview video, or the song on the timeline (the Lip Sync
+    // recording) before there is one. Only while the pointer is over this window and not while typing; it also keeps
+    // ComfyUI's hold-Space-to-pan off the canvas then.
+    const over = { on: false };
+    const enter = () => { over.on = true; };
+    const leave = () => { over.on = false; };
+    const key = (e) => {
+      if (e.code !== "Space" || !over.on || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.root.isConnected || !this.node.graph) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();                    // a focused button isn't clicked by Space as well
+      e.stopImmediatePropagation();
+      if (e.type === "keydown" && !e.repeat) this.preview.toggle();
+    };
+    this.root.addEventListener("pointerenter", enter);
+    this.root.addEventListener("pointerleave", leave);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("keyup", key, true);
+    (this._off ||= []).push(() => {
+      this.root.removeEventListener("pointerenter", enter);
+      this.root.removeEventListener("pointerleave", leave);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", key, true);
+    });
     on("stubelius_ultimate_h3.takes", (e) => {
       if (e.detail?.takes_id === this.timeline.takes_id) this.onReport(e.detail);
     });
