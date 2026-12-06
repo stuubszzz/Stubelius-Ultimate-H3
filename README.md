@@ -16,6 +16,12 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18.2
+
+- **Space plays the sounds on the timeline in First/Last Frame mode too.** Before a render, the pinned sounds and
+  the pinned clips' own sound (unless it is switched off on the clip) play together from the playhead, each at its
+  place, as the render will use them. The playhead follows and stops at the end of the last sound.
+
 ## What's new in 0.18.1
 
 - **Space plays and pauses in the Director**, like an editor's timeline. With the pointer over the Director (not

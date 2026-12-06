@@ -30,7 +30,7 @@ import {
 const { app } = window.comfyAPI.app;
 const { api } = window.comfyAPI.api;
 
-export const VERSION = "0.18.1";
+export const VERSION = "0.18.2";
 export { MAX_CHARACTER_SLOTS, REF_AV_SLOTS, MIN_CUT_SECONDS, MODE_REFERENCE_PREFIX, CARRY, CARRY_IDS, newSeed };
 const OWN_WIDGETS = ["mode", "aspect_ratio", "duration_seconds", "chunk_duration_seconds", "seed",
   "control_after_generate", "timeline_data"];
@@ -1148,8 +1148,8 @@ export class DirectorWindow {
       target.addEventListener(type, fn);
       (this._off ||= []).push(() => target.removeEventListener(type, fn));
     };
-    // Space plays / pauses, like an editor's timeline: the preview video, or the song on the timeline (the Lip Sync
-    // recording) before there is one. Only while the pointer is over this window and not while typing; it also keeps
+    // Space plays / pauses, like an editor's timeline: the preview video, or before there is one the sounds on the
+    // timeline (the Lip Sync recording; in First/Last Frame mode the pinned sounds and clips). Only while the pointer is over this window and not while typing; it also keeps
     // ComfyUI's hold-Space-to-pan off the canvas then.
     const over = { on: false };
     const enter = () => { over.on = true; };

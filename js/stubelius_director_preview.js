@@ -3,9 +3,11 @@
 // It plays the latest video the workflow made (the Seed Previews node writes one per seed), a chunk's
 // take while you point at it in the inspector, and the live sampling frames while the Director renders.
 // Under it: play, the time, a scrub bar in chunks (the picked chunk lit) and a filmstrip of the takes.
-// Space (stubelius_director.js) plays / pauses it, or, before there is a video, the song on the timeline.
+// Space (stubelius_director.js) plays / pauses it, or, before there is a video, the sounds on the timeline
+// (Reference mode: the Lip Sync recording; First/Last Frame mode: the pinned sounds and clips) from the playhead.
 import { h, icon, clear, fmtClock } from "./stubelius_ui.js";
 import { viewUrl, pictureUrl, inputUrl } from "./stubelius_director_media.js";
+import { cueSeconds, MAX_CUES } from "./stubelius_cues.js";
 
 function b64ToBlob(b64, mime) {
   const bin = atob(b64);
@@ -77,8 +79,8 @@ export function buildPreview(d) {
   const knob = h("div.d-knob");
   const controls = h("div.d-controls", playBtn, time, scrub);
   const film = h("div.d-film");
-  const song = h("audio.d-pv-song", { preload: "auto" });   // the Lip Sync recording, heard from the playhead
-  const el = h("div.d-preview", bg, video, live, liveVideo, empty, h("div.d-vig"), tl, tr, controls, film, song);
+  const sounds = h("div.d-pv-sounds", { style: { display: "none" } });   // the timeline's sounds, heard from the playhead
+  const el = h("div.d-preview", bg, video, live, liveVideo, empty, h("div.d-vig"), tl, tr, controls, film, sounds);
 
   const st = {
     videos: null,         // the Seed Previews' last videos (else the ones saved on that node)
@@ -86,8 +88,9 @@ export function buildPreview(d) {
     saved: null,          // {url, t, playing}: the video as it was when a take was pointed at, to go back to
     pendingT: null,       // the moment the video goes back to, until it has loaded enough to seek
     liveUrl: null,
-    cursor: 0,            // the playhead while there is no video (a ruler click, the song playing)
+    cursor: 0,            // the playhead while there is no video (a ruler click, the sounds playing)
     raf: 0,
+    playing: null,        // {tracks, c0, t0, end} while the timeline's sounds play
   };
 
   const mutedPref = () => !!d.node.properties?.sh3_muted;
@@ -116,7 +119,7 @@ export function buildPreview(d) {
     if (video.paused) video.play().catch(() => {});
     else video.pause();
   });
-  video.addEventListener("play", () => { songStop(); drawPlay(); });
+  video.addEventListener("play", () => { soundsStop(); drawPlay(); });
   video.addEventListener("pause", drawPlay);
   video.addEventListener("ended", drawPlay);
   video.addEventListener("loadedmetadata", () => { drawTime(); drawScrub(); });
@@ -183,56 +186,106 @@ export function buildPreview(d) {
     if (!video.src) {
       st.cursor = Math.max(0, Math.min(d.durationSeconds || t, t));
       d.onPlayhead?.(st.cursor);
-      if (!song.paused) song.currentTime = songRange()[0] + st.cursor;
+      if (st.playing) { st.playing.c0 = st.cursor; st.playing.t0 = performance.now(); soundsSync(st.cursor, true); }
       return;
     }
     video.currentTime = Math.max(0, Math.min((video.duration || t) - 0.02, t - offset()));
   }
 
-  // ---- the song on the timeline: the Lip Sync recording (Reference mode), its In..Out part from 0 s on the timeline
-  function songEntry() {
-    if (!d.isReference) return null;
-    return (d.timeline.refAudios || []).find((a) => a && a.retention === "fully_copy" && (a.file || a._blobUrl)) || null;
+  // ---- the sounds on the timeline, heard from the playhead before a render. Each track = a file that
+  // plays from `from` (its own second) for `len` seconds, starting at `at` on the timeline.
+  // Reference mode: the Lip Sync recording, its In..Out part from 0 s. First/Last Frame mode: the pinned
+  // sounds, and the pinned clips' own sound unless it is switched off (the ones the render uses).
+  function soundTracks() {
+    const dur = d.durationSeconds || Infinity;
+    if (d.isReference) {
+      const rec = (d.timeline.refAudios || []).find((a) => a && a.retention === "fully_copy" && (a.file || a._blobUrl));
+      if (!rec) return [];
+      const from = Number(rec.trimStartSec) || 0;
+      const to = Number(rec.trimEndSec ?? rec.sourceDurationSec) || Infinity;
+      return [{ url: rec.file ? inputUrl(rec.file) : rec._blobUrl, at: 0, from, len: Math.min(to - from, dur) }];
+    }
+    return (Array.isArray(d.timeline.cues) ? d.timeline.cues : [])
+      .filter((c) => c && c.file && (c.kind === "sound" || c.kind === "clip")
+        && Number.isFinite(Number(c.time)) && Number(c.time) >= 0 && Number(c.time) < dur)
+      .sort((x, y) => Number(x.time) - Number(y.time))
+      .slice(0, MAX_CUES)
+      .filter((c) => c.kind === "sound" || c.sound !== false)
+      .map((c) => ({ url: inputUrl(c.file), at: Number(c.time), from: 0,
+        len: Math.min(cueSeconds(c) || Infinity, dur - Number(c.time)) }));
   }
-  function songRange() {
-    const rec = songEntry();
-    const from = Number(rec?.trimStartSec) || 0;
-    const to = Number(rec?.trimEndSec ?? rec?.sourceDurationSec) || Infinity;
-    return [from, Math.min(to, from + (d.durationSeconds || Infinity))];
+  // one <audio> per track, kept for the next play
+  function trackPlayer(i, url) {
+    let a = sounds.children[i];
+    if (!a) { a = h("audio.d-pv-song", { preload: "auto" }); sounds.appendChild(a); }
+    if (a.dataset.src !== url) { a.src = url; a.dataset.src = url; }
+    return a;
   }
-  function songStop() {
+  // every track playing or paused as the moment t asks; force = after a jump
+  function soundsSync(t, force) {
+    for (const tr of st.playing?.tracks || []) {
+      const a = tr.el;
+      const local = t - tr.at;
+      if (local < 0 || local >= tr.len - 0.02) { if (!a.paused) a.pause(); continue; }
+      const want = tr.from + local;
+      if (a.paused) { a.currentTime = want; a.play().catch(() => {}); }
+      else if (force || Math.abs(a.currentTime - want) > 0.3) a.currentTime = want;
+    }
+  }
+  function soundsStop() {
     cancelAnimationFrame(st.raf);
-    if (!song.paused) song.pause();
+    st.playing = null;
+    for (const a of sounds.children) if (!a.paused) a.pause();
   }
-  function songTick() {
-    if (song.paused) return;
-    const [from, to] = songRange();
-    if (song.currentTime >= to - 0.02) { songStop(); return; }
-    st.cursor = Math.max(0, song.currentTime - from);
+  // the playhead follows a track that is sounding (its clock), else the wall clock; held while a track
+  // that should sound is still loading
+  function soundsTick() {
+    const p = st.playing;
+    if (!p) return;
+    if (!el.isConnected) { soundsStop(); return; }
+    const now = performance.now();
+    let t = p.c0 + (now - p.t0) / 1000;
+    const due = p.tracks.filter((tr) => !tr.el.error && p.c0 - tr.at >= 0 && p.c0 - tr.at < tr.len - 0.02);
+    const lead = due.find((tr) => !tr.el.paused && !tr.el.seeking && tr.el.readyState >= 3);
+    if (lead) { t = tr0(lead); p.hold = 0; }
+    else if (due.length && now - (p.hold ||= now) < 2000) t = p.c0;   // loading: wait for it (2 s at most)
+    p.c0 = t; p.t0 = now;
+    if (t >= p.end - 0.02) {
+      st.cursor = Math.max(0, Math.min(p.end, d.durationSeconds || p.end));
+      d.onPlayhead?.(st.cursor);
+      soundsStop();
+      return;
+    }
+    st.cursor = Math.max(0, t);
     d.onPlayhead?.(st.cursor);
-    st.raf = requestAnimationFrame(songTick);
+    soundsSync(t, false);
+    st.raf = requestAnimationFrame(soundsTick);
   }
-  function songToggle() {
-    if (!song.paused) { songStop(); return true; }
-    const rec = songEntry();
-    if (!rec) return false;
-    const url = rec.file ? inputUrl(rec.file) : rec._blobUrl;
-    if (song.dataset.src !== url) { song.src = url; song.dataset.src = url; }
-    const [from, to] = songRange();
-    if (from + st.cursor >= to - 0.05) st.cursor = 0;        // at the end: from the start again
-    song.currentTime = from + st.cursor;
-    song.play().then(() => { cancelAnimationFrame(st.raf); st.raf = requestAnimationFrame(songTick); }).catch(() => {});
+  const tr0 = (tr) => tr.at + tr.el.currentTime - tr.from;
+  function soundsToggle() {
+    if (st.playing) { soundsStop(); return true; }
+    const list = soundTracks();
+    if (!list.length) return false;
+    const end = Math.min(d.durationSeconds || Infinity, Math.max(...list.map((tr) => tr.at + tr.len)));
+    if (!Number.isFinite(end) || end <= 0) return false;
+    if (st.cursor >= end - 0.05) st.cursor = 0;          // at the end: from the start again
+    const tracks = list.map((tr, i) => ({ ...tr, el: trackPlayer(i, tr.url) }));
+    for (let i = tracks.length; i < sounds.children.length; i++) sounds.children[i].pause();
+    st.playing = { tracks, end, c0: st.cursor, t0: performance.now() };
+    soundsSync(st.cursor, true);
+    cancelAnimationFrame(st.raf);
+    st.raf = requestAnimationFrame(soundsTick);
     return true;
   }
-  // Space: the video when one shows, else the song
+  // Space: the video when one shows, else the sounds on the timeline
   function toggle() {
     if (video.src && controls.style.display !== "none") {
-      songStop();
+      soundsStop();
       if (video.paused) video.play().catch(() => {});
       else video.pause();
       return true;
     }
-    return songToggle();
+    return soundsToggle();
   }
 
   // which video plays: a take pointed at, the latest seed preview, or nothing yet
@@ -316,7 +369,7 @@ export function buildPreview(d) {
   function render() {
     // while a render is queued or running, the old video doesn't play: the live frames, or a note, until the new one
     const busy = d.run.state === "queued" || d.run.state === "running";
-    if (busy) { st.hover = null; st.saved = null; st.pendingT = null; songStop(); }
+    if (busy) { st.hover = null; st.saved = null; st.pendingT = null; soundsStop(); }
     const src = busy ? null : source();
     const p = poster();
     d.ambient.style.backgroundImage = p ? `url("${p}")` : "none";
