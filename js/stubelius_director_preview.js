@@ -7,7 +7,7 @@
 // (Reference mode: the Lip Sync recording; First/Last Frame mode: the pinned sounds and clips) from the playhead.
 import { h, icon, clear, fmtClock } from "./stubelius_ui.js";
 import { viewUrl, pictureUrl, inputUrl } from "./stubelius_director_media.js";
-import { cueSeconds, MAX_CUES } from "./stubelius_cues.js";
+import { cueSeconds, cueSpan, MAX_CUES } from "./stubelius_cues.js";
 
 function b64ToBlob(b64, mime) {
   const bin = atob(b64);
@@ -195,7 +195,8 @@ export function buildPreview(d) {
   // ---- the sounds on the timeline, heard from the playhead before a render. Each track = a file that
   // plays from `from` (its own second) for `len` seconds, starting at `at` on the timeline.
   // Reference mode: the Lip Sync recording, its In..Out part from 0 s. First/Last Frame mode: the pinned
-  // sounds, and the pinned clips' own sound unless it is switched off (the ones the render uses).
+  // sounds, and the pinned clips' own sound unless it is switched off (the ones the render uses), each only
+  // its trimmed part (its In..Out).
   function soundTracks() {
     const dur = d.durationSeconds || Infinity;
     if (d.isReference) {
@@ -211,7 +212,7 @@ export function buildPreview(d) {
       .sort((x, y) => Number(x.time) - Number(y.time))
       .slice(0, MAX_CUES)
       .filter((c) => c.kind === "sound" || c.sound !== false)
-      .map((c) => ({ url: inputUrl(c.file), at: Number(c.time), from: 0,
+      .map((c) => ({ url: inputUrl(c.file), at: Number(c.time), from: cueSpan(c)[0],
         len: Math.min(cueSeconds(c) || Infinity, dur - Number(c.time)) }));
   }
   // one <audio> per track, kept for the next play

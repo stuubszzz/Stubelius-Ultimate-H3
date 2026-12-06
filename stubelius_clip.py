@@ -98,6 +98,17 @@ def _decode(path, start=0.0):
                 yield t, frame
 
 
+def trimmed(clip, start=0.0, end=None):
+    """The clip's part from `start` to `end` seconds after its first frame (end None = to its last), as a
+    Clip of its own (from its first frame there), or None when no frame is left."""
+    first = clip.first + max(0.0, float(start or 0.0))
+    last = clip.last if end is None else min(clip.last, clip.first + float(end) - 1.0 / FPS)
+    if last < first - 1e-6:
+        return None
+    return Clip(clip.path, clip.name, first, max(first, last), clip.width, clip.height, clip.rotation,
+                clip.source_fps, clip.has_audio)
+
+
 def open_clip(entry, resolve_path):
     """The clip in timeline_data "source_clip", or None (no clip, not a video, can't be read)."""
     if not isinstance(entry, dict) or not entry.get("file"):

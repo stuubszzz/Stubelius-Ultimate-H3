@@ -1,8 +1,9 @@
 # Stubelius Ultimate H3 · Sounds and clips pinned on the timeline
 """Sounds and clips on the timeline (First/Last Frame mode), each pinned at its own second.
 
-timeline_data "cues": [{"kind": "sound" | "clip", "file", "fileName", "time", "sound": true}], time in
-seconds of the whole video. ComfyUI's own "Add Guide for MiniMax H3" pins a sound or a clip at a frame
+timeline_data "cues": [{"kind": "sound" | "clip", "file", "fileName", "time", "sound": true,
+"trimStartSec": 0, "trimEndSec": null}], time in seconds of the whole video; trimStartSec / trimEndSec = the
+part of the file that is used (seconds of the file, null = to its end; the timeline block's dragged edges). ComfyUI's own "Add Guide for MiniMax H3" pins a sound or a clip at a frame
 the way it pins a middle frame, so the video is made around it: a spoken line moves the lips, the
 picture reacts to a sound at its moment, and a clip (real footage, or the best moment of another take)
 plays as it is, with its own sound unless "sound" is false.
@@ -14,6 +15,8 @@ plays as it is, with its own sound unless "sound" is false.
   its tokens meet the video's out of step and the frames where they meet come out grey (measured: a
   wave clip at frame 72 matched its frames at 28 dB with two frames at 17 dB; at frame 68, 33 dB on
   every frame). So a clip moves to the nearest group start in its chunk, its own sound with it.
+- Only the trimmed part of a file is used: a sound plays from its In to its Out, a clip is pinned from
+  its In (its first frame there).
 - A sound plays from its second to its end. Where it runs into the next chunk, each chunk pins its own
   part. Sounds that overlap are mixed into one.
 - The Quality polish doesn't pin them again: the take already plays them (stubelius_polish.py).
@@ -32,6 +35,21 @@ log = logging.getLogger(__name__)
 FPS = 24
 MAX_CUES = 8
 GRID = 17          # frames in one of H3's token groups: a clip starts on a multiple of it in its chunk
+
+
+def trim_span(entry):
+    """The part of a cue's file that is used, in seconds of the file: (start, end or None = to its end)."""
+    def seconds(key):
+        try:
+            value = float(entry.get(key))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+    start = seconds("trimStartSec") or 0.0
+    end = seconds("trimEndSec")
+    if end is not None and end <= start:
+        end = None
+    return start, end
 
 
 def clip_length(frames):
@@ -75,10 +93,19 @@ def load(tdata, resolve_path, duration_seconds, width, height, rate):
         if not path or not os.path.exists(path):
             log.warning("[StubeliusCues] %s was not found; left out", name)
             continue
+        start, end = trim_span(entry)
         if entry["kind"] == "clip":
             clip = _clip.open_clip(entry, resolve_path)
             if clip is None:
                 continue
+            if start or end is not None:
+                cut = _clip.trimmed(clip, start, end)
+                if cut is None:
+                    log.warning("[StubeliusCues] the clip %s trimmed to %.2f-%s s has no frames left; left out", name,
+                                start, "end" if end is None else f"{end:.2f}")
+                    continue
+                log.info("[StubeliusCues] clip %s: its part from %.2f to %.2f s", name, start, start + cut.seconds)
+                clip = cut
             count = clip_length(clip.frames)
             pictures = _clip.read(clip, width, height, count=count, from_start=True)
             sound = (_clip.sound(clip, seconds=count / FPS, rate=rate, from_start=True)
@@ -91,7 +118,15 @@ def load(tdata, resolve_path, duration_seconds, width, height, rate):
             if decoded is None:
                 log.warning("[StubeliusCues] %s has no sound; left out", name)
                 continue
-            wave, rate_read, _ = decoded
+            wave, rate_read, begin = decoded
+            if start or end is not None:
+                a = max(0, int(round((start - begin) * rate_read)))
+                b = wave.shape[-1] if end is None else max(a, int(round((end - begin) * rate_read)))
+                wave = wave[..., a:b]
+                if wave.shape[-1] < 1:
+                    log.warning("[StubeliusCues] %s trimmed to nothing; left out", name)
+                    continue
+                log.info("[StubeliusCues] sound %s: its part from %.2f s", name, start)
             found.append(Cue("sound", name, time, sound={"waveform": wave.unsqueeze(0), "sample_rate": rate_read}))
             log.info("[StubeliusCues] sound %s at %.2f s: %.2f s long", name, time, wave.shape[-1] / rate_read)
     found.sort(key=lambda c: c.time)

@@ -1,7 +1,9 @@
 // Sounds and clips on the timeline (First/Last Frame mode): the rules for timeline_data.cues, kept
 // apart from the Director so they can be tested on their own. A cue is
-//   {kind: "sound" | "clip", file, fileName, time, seconds, peaks?, sound?}
-// time = the second of the whole video it starts at, seconds = the file's own length. A clip is
+//   {kind: "sound" | "clip", file, fileName, time, seconds, peaks?, sound?, trimStartSec?, trimEndSec?}
+// time = the second of the whole video it starts at, seconds = the file's own length, trimStartSec /
+// trimEndSec = the part of the file used (its In / Out in seconds of the file; null = from its start / to
+// its end), set by dragging the block's edges. A clip is
 // pinned from its first frame for as many frames as H3's grid allows (5, 22, 39, ... = 17k + 5),
 // starts on one of H3's 17-frame groups and stays inside one chunk; a sound may run on into the next
 // chunk. See stubelius_cues.py.
@@ -24,10 +26,25 @@ export function clipFrames(seconds) {
   return n - ((n - 5) % 17);
 }
 
+// The part of the file a cue uses, in seconds of the file: [In, Out] (Out = its length when not trimmed)
+export function cueSpan(cue) {
+  const len = Math.max(0, Number(cue.seconds) || 0);
+  const from = Math.min(len, Math.max(0, Number(cue.trimStartSec) || 0));
+  const out = Number(cue.trimEndSec);
+  const to = cue.trimEndSec != null && Number.isFinite(out) && out > from ? Math.min(len || out, out) : len;
+  return [from, Math.max(from, to)];
+}
+
 // How long a cue plays on the timeline
 export function cueSeconds(cue) {
-  if (cue.kind === "clip") return clipFrames(cue.seconds) / FPS;
-  return Math.max(0, Number(cue.seconds) || 0);
+  const [from, to] = cueSpan(cue);
+  if (cue.kind === "clip") return clipFrames(to - from) / FPS;
+  return to - from;
+}
+
+// The shortest a trimmed cue may be: a tenth of a second of sound, a clip's 5 frames
+export function minCueSeconds(cue) {
+  return cue.kind === "clip" ? 5 / FPS : 0.1;
 }
 
 export function isCueFile(file) {
@@ -70,7 +87,7 @@ export function clampCueTime(cue, t, bounds, durationSeconds, gridOffset = 0) {
     const g = CLIP_GRID;
     const o = Number(gridOffset) || 0;
     const first = Math.ceil((s * FPS - o) / g - 1e-6) * g + o;
-    const last = Math.floor((e * FPS - clipFrames(cue.seconds) - o) / g + 1e-6) * g + o;
+    const last = Math.floor((e * FPS - Math.round(cueSeconds(cue) * FPS) - o) / g + 1e-6) * g + o;
     const f = Math.round((at * FPS - o) / g) * g + o;
     return Math.max(0, last >= first ? Math.min(Math.max(f, first), last) : first) / FPS;
   }

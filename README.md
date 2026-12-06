@@ -16,6 +16,14 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18.3
+
+- **Trim sounds and clips on the timeline.** Drag the left or right edge of a pinned sound or clip to use only part
+  of the file: a 10-second sound can play just its middle 3 seconds. The left edge keeps the rest where it is on the
+  timeline. Space and the render both use only the trimmed part. A clip keeps H3's lengths (5, 22, 39 ... frames) and
+  starts on its 17-frame grid. The Lip Sync recording's block (Reference mode) has the same edges for its In and Out.
+- Needs a ComfyUI restart after the update (the render side changed too).
+
 ## What's new in 0.18.2
 
 - **Space plays the sounds on the timeline in First/Last Frame mode too.** Before a render, the pinned sounds and
