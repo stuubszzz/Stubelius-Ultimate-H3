@@ -22,6 +22,10 @@ Once the pack is installed it also appears in ComfyUI under **Workflow → Brows
   of the file: a 10-second sound can play just its middle 3 seconds. The left edge keeps the rest where it is on the
   timeline. Space and the render both use only the trimmed part. A clip keeps H3's lengths (5, 22, 39 ... frames) and
   starts on its 17-frame grid. The Lip Sync recording's block (Reference mode) has the same edges for its In and Out.
+- **RefMix: two characters, two voices.** Each line in quotes now belongs to the RefMix character written next to
+  it (`@Tom says: "We leave tonight."`), and every speaker gets their own speaker number, tied to both their voice
+  and their lines. A chunk only sends the voices of the characters who speak in it. Before, every named character's
+  voice went in unmarked and H3 blended them into one.
 - Needs a ComfyUI restart after the update (the render side changed too).
 
 ## What's new in 0.18.2

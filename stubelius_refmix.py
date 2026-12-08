@@ -268,6 +268,41 @@ def rewrite(segments, labels, subjects, pictures, roles=None, mode_named=True, w
     return out
 
 
+SUBJECT_RE = re.compile(r"<Subject (\d+)>")
+_QUOTE_RE = re.compile(r'"[^"]*"')
+
+
+def speakers(segments, subjects, skip=None):
+    """Who says each line, for a chunk whose shots are already rewritten (`<Subject N>` in place of each @label).
+    `subjects` = the subject numbers that are RefMix characters. A quoted line belongs to the nearest RefMix character
+    written before it in the same shot, else to the first one written after it; with one RefMix character in the
+    chunk, every line is theirs. `skip(seg)` = True for a shot whose lines already belong to a Ref 1-9 speaker.
+    Returns the speaking subject numbers in the order they first speak."""
+    subjects = set(subjects or ())
+    order = []
+    if not subjects:
+        return order
+    for seg in segments or []:
+        text = str(seg.get("prompt") or "")
+        if not text.strip() or (skip and skip(seg)):
+            continue
+        tags = [(m.start(), int(m.group(1))) for m in SUBJECT_RE.finditer(text) if int(m.group(1)) in subjects]
+        for q in _QUOTE_RE.finditer(text):
+            before = [n for at, n in tags if at < q.start()]
+            after = [n for at, n in tags if at > q.end()]
+            who = before[-1] if before else after[0] if after else (next(iter(subjects)) if len(subjects) == 1
+                                                                    else None)
+            if who is not None and who not in order:
+                order.append(who)
+    return order
+
+
+def tag_speakers(text, s_of):
+    """`<Subject N>` -> `<Subject N> (Sx)` for every RefMix speaker (`s_of`: subject number -> x), once per tag."""
+    return SUBJECT_RE.sub(lambda m: m.group(0) + (f" (S{s_of[int(m.group(1))]})" if int(m.group(1)) in s_of
+                                                  and not text[m.end():m.end() + 3] == " (S" else ""), text)
+
+
 def words(rows, looks):
     """Each label's description, a character's with the look it wears: what First/Last Frame mode writes instead."""
     desc = {r["file"]: str(r.get("description") or "").strip() for r in rows}
