@@ -399,11 +399,16 @@ def _vsa(model):
     except ImportError as e:
         raise RuntimeError("[StubeliusH3Models] FastH3 Omni mode needs ComfyUI 0.42 or newer: this ComfyUI has no "
                            f"Model Sparse Attention (VSA) for FastH3 Omni ({e})") from e
+    import inspect
     v = OMNI_VSA
-    m = apply_block_sparse_attention(
-        model, tau=1.3, topk_ratio=v["keep_percent"] / 100.0, vsa=True, start_percent=v["start_percent"],
-        end_percent=v["end_percent"], min_tokens=v["min_tokens"], dense_blocks=parse_block_list(""),
-        sink_conditioning=v["sink_conditioning"], extra_tokens=0, verbose=False)
+    kw = dict(tau=1.3, topk_ratio=v["keep_percent"] / 100.0, vsa=True, start_percent=v["start_percent"],
+              end_percent=v["end_percent"], min_tokens=v["min_tokens"], dense_blocks=parse_block_list(""),
+              sink_conditioning=v["sink_conditioning"], extra_tokens=0, verbose=False)
+    # ComfyUI 0.48 added Spark-Attn as a method next to VSA and made `spark_attn` a required argument (its own node
+    # passes False for VSA); older ComfyUIs don't take it
+    if "spark_attn" in inspect.signature(apply_block_sparse_attention).parameters:
+        kw["spark_attn"] = False
+    m = apply_block_sparse_attention(model, **kw)
     log.info("[StubeliusH3Models] FastH3 Omni: its sparse attention is on (VSA, %g %% kept)", v["keep_percent"])
     return m
 

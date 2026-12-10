@@ -26,6 +26,8 @@ Once the pack is installed it also appears in ComfyUI under **Workflow → Brows
   it (`@Tom says: "We leave tonight."`), and every speaker gets their own speaker number, tied to both their voice
   and their lines. A chunk only sends the voices of the characters who speak in it. Before, every named character's
   voice went in unmarked and H3 blended them into one.
+- **FastH3 Omni works on ComfyUI 0.48.** 0.48 changed the sparse attention FastH3 Omni mode runs on, and the mode
+  stopped there with an error. It now works on 0.48 and on the older versions (0.42 and newer).
 - Needs a ComfyUI restart after the update (the render side changed too).
 
 ## What's new in 0.18.2
