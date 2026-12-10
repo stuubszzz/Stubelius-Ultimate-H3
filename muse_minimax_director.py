@@ -1650,6 +1650,7 @@ class MuseMinimaxDirector:
                 bg_index = refmix_bg_index
                 refmix_use = None
                 chunk_refmix_voices, chunk_refmix_blocks, refmix_new_shot = [], [], False
+                refmix_char_subjects = set()   # 0.18.3: the subject numbers of this chunk's RefMix characters
                 if chunk_idx < len(saved_chunk_settings) and isinstance(saved_chunk_settings[chunk_idx], dict):
                     refmix_use = saved_chunk_settings[chunk_idx].get("refmods_use")
                 if isinstance(refmix_use, list) or refmix_cast:
@@ -1677,6 +1678,8 @@ class MuseMinimaxDirector:
                             words=_refmix.words(mix_rows, mix_looks))
                         if mode == MODE_REFERENCE:
                             chunk_refmix_voices = mix_voices
+                            refmix_char_subjects = {saved_lines["subjects_by_file"][f] for f in mix_looks
+                                                    if f in saved_lines["subjects_by_file"]}
                         else:
                             chunk_refmix_blocks = _refs.refmix_blocks(
                                 [e for e in saved_refs.latent_only if isinstance(e, dict) and "refmix_pack" in e])
@@ -1932,6 +1935,24 @@ class MuseMinimaxDirector:
                                 subj_n = subject_number_by_char_index[char_idx]
                                 if subj_n not in speaker_assign:
                                     speaker_assign[subj_n] = len(speaker_assign) + 1
+                    # 0.18.3 (viewer report 12-08): RefMix characters have no "Who speaks" box, so each quoted line
+                    # goes to the RefMix character written next to it; each speaker gets its own (Sx), and only the
+                    # voices of characters who speak in this chunk go in (two unmarked voices blended into one)
+                    refmix_s_of = {}
+                    if refmix_char_subjects:
+                        for subj_n in _refmix.speakers(
+                                chunk_segments, refmix_char_subjects,
+                                skip=lambda seg: any(i in subject_number_by_char_index
+                                                     for i in _seg_speaker_indices(seg))):
+                            if subj_n not in speaker_assign:
+                                speaker_assign[subj_n] = len(speaker_assign) + 1
+                            refmix_s_of[subj_n] = speaker_assign[subj_n]
+                        by_file = saved_lines.get("subjects_by_file", {})
+                        kept = [v for v in chunk_refmix_voices if by_file.get(v[1].get("for_ref")) in refmix_s_of]
+                        if len(kept) != len(chunk_refmix_voices):
+                            log.info("[StubeliusRefMix] chunk %d: %d of %d voices sent (only who speaks)",
+                                     chunk_idx + 1, len(kept), len(chunk_refmix_voices))
+                        chunk_refmix_voices = kept
 
                     # Carry-over continuity always claims slot 0 of both ref_videos and
                     # ref_audios once a chunk has a predecessor — H3 allows 3 of each, so
@@ -2194,6 +2215,8 @@ class MuseMinimaxDirector:
                                     text = f"<Subject {subj_n}> (S{s_n}): {text}"
                                 else:
                                     text = f"<Subject {subj_n}> (S{s_n}) continues: {text}"
+                        if refmix_s_of:
+                            text = _refmix.tag_speakers(text, refmix_s_of)
                         text = _wrap_dialogue(text, dialogue_language)
                         if shot_idx == 1:
                             shot_lines.append(f"[Shot 1] {shot1_prefix}{text}")

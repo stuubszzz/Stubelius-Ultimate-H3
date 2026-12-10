@@ -8,7 +8,7 @@ import { h, icon, clear, iconButton, menu, toast, button, slider, popover, close
 import {
   MAX_MIDDLE_FRAMES, MIDDLE_GAP, defaultMiddleTime, clampMiddleTime, snapToNearest,
 } from "./stubelius_middle_frames.js";
-import { MAX_CUES, clipFrames, cueSeconds, isCueFile, cueKindOf, clampCueTime, clipGridOffset } from "./stubelius_cues.js";
+import { MAX_CUES, cueSeconds, cueSpan, minCueSeconds, isCueFile, cueKindOf, clampCueTime, clipGridOffset } from "./stubelius_cues.js";
 import { CARRY } from "./stubelius_director_shared.js";
 import {
   uploadFile, isVideoFile, isImageFile, pictureUrl, clipStill, extractAudioPeaks, videoSeconds, drawPeaks, pickFile, dropTarget,
@@ -449,8 +449,24 @@ function soundLane(d, dur, bounds, pct) {
       const peaks = all.slice(Math.floor((from / src) * all.length), Math.ceil((to / src) * all.length));
       const canvas = h("canvas.t-wave", { width: 1200, height: 40 });
       const blk = h("div.t-blk.t-sound.rec", { style: { left: "0%", width: `calc(${Math.min(100, (len / dur) * 100)}% - 4px)` },
-        title: `Lip Sync: ${rec.fileName || rec.file}` }, canvas, icon("mic", 14), h("span", `Lip Sync · ${rec.fileName || "recording"}`));
+        title: `Lip Sync: ${rec.fileName || rec.file} (drag its edges to set its In and Out)` }, canvas, icon("mic", 14),
+        h("span", `Lip Sync · ${rec.fileName || "recording"} · ${len.toFixed(1)} s`));
       requestAnimationFrame(() => drawPeaks(canvas, peaks, `rgba(${getComputedStyle(d.root).getPropertyValue("--snd").trim() || "63,213,255"},.6)`));
+      // its edges: the In (the recording still starts at 0 s on the timeline) and the Out
+      if (src > 0) {
+        for (const side of ["l", "r"]) {
+          trimEdge(blk, side, lane, dur, () => {
+            const f0 = Number(rec.trimStartSec) || 0;
+            const t0 = Number(rec.trimEndSec ?? src) || src;
+            return (dt) => {
+              if (side === "l") rec.trimStartSec = round3(Math.max(0, Math.min(t0 - 0.1, f0 + dt)));
+              else rec.trimEndSec = round3(Math.max(f0 + 0.1, Math.min(src, t0 + dt)));
+              const l = (Number(rec.trimEndSec ?? src) || src) - (Number(rec.trimStartSec) || 0);
+              blk.style.width = `calc(${Math.min(100, (l / dur) * 100)}% - 4px)`;
+            };
+          }, () => { d.touchAll(); d.refresh(); });
+        }
+      }
       lane.appendChild(blk);
     } else {
       lane.appendChild(h("div.t-hint", "Voices and a Lip Sync recording come from the reference audio in Cast below"));
@@ -470,14 +486,21 @@ function soundLane(d, dur, bounds, pct) {
     if (cue.kind === "sound" && Array.isArray(cue.peaks)) {
       const canvas = h("canvas.t-wave", { width: 240, height: 40 });
       blk.appendChild(canvas);
-      requestAnimationFrame(() => drawPeaks(canvas, cue.peaks, "rgba(255,255,255,.35)"));
+      const [from, to] = cueSpan(cue);
+      const all = cue.peaks;
+      const src = Number(cue.seconds) || 0;
+      const peaks = src > 0 ? all.slice(Math.floor((from / src) * all.length), Math.max(1, Math.ceil((to / src) * all.length))) : all;
+      requestAnimationFrame(() => drawPeaks(canvas, peaks, "rgba(255,255,255,.35)"));
     }
     if (cue.kind === "clip") {
       const still = clipStill(cue, null, true);
+      const inAt = cueSpan(cue)[0];        // a trimmed clip shows its first frame from its In
+      if (inAt > 0) still.addEventListener("loadedmetadata", () => { still.currentTime = Math.min(inAt, Math.max(0, still.duration - 0.02)); });
       still.className = "t-still";
       blk.appendChild(still);
     }
-    const lab = h("span", `${cue.kind === "clip" ? `${clipFrames(cue.seconds)} frames` : `${cueSeconds(cue).toFixed(1)} s`} · ${cue.fileName || "sound"}`);
+    const labelText = () => `${cue.kind === "clip" ? `${Math.round(cueSeconds(cue) * 24)} frames` : `${cueSeconds(cue).toFixed(1)} s`} · ${cue.fileName || "sound"}`;
+    const lab = h("span", labelText());
     blk.append(icon(cue.kind === "clip" ? "movie" : "mic", 14), lab);
     const del = h("button.t-x", { type: "button", title: "Remove" }, icon("x", 12));
     del.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -495,6 +518,37 @@ function soundLane(d, dur, bounds, pct) {
       snd.addEventListener("pointerdown", (e) => e.stopPropagation());
       snd.addEventListener("click", (e) => { e.stopPropagation(); cue.sound = cue.sound === false; d.touched(k); d.refresh(["tl"]); });
       blk.appendChild(snd);
+    }
+    // its edges: the part of the file it uses (In / Out); the left edge keeps the rest where it is
+    const src = Number(cue.seconds) || 0;
+    if (src > 0) {
+      for (const side of ["l", "r"]) {
+        trimEdge(blk, side, lane, dur, () => {
+          const [f0, t0] = cueSpan(cue);
+          const time0 = cue.time;
+          const min = minCueSeconds(cue);
+          return (dt) => {
+            if (side === "l") {
+              let from = Math.max(0, f0 - time0, Math.min(t0 - min, f0 + dt));
+              if (cue.kind === "sound") {                       // a sound starts on tenths of a second
+                const time = Math.round((time0 + from - f0) * 10) / 10;
+                from = Math.max(0, Math.min(t0 - min, f0 + (time - time0)));
+              }
+              cue.trimStartSec = from > 0.0005 ? round3(from) : 0;
+              cue.time = cue.kind === "clip"
+                ? clampCueTime(cue, time0 + (from - f0), d.bounds(), dur, gridOffset(d))
+                : Math.max(0, Math.min(dur - 0.1, Math.round((time0 + from - f0) * 1000) / 1000));
+            } else {
+              const to = Math.max(f0 + min, Math.min(src, t0 + dt));
+              cue.trimEndSec = to >= src - 0.0005 ? null : round3(to);
+              if (cue.kind === "clip") cue.time = clampCueTime(cue, cue.time, d.bounds(), dur, gridOffset(d));
+            }
+            blk.style.left = pct(cue.time);
+            blk.style.width = `calc(${Math.max(1.2, (cueSeconds(cue) / dur) * 100)}% - 2px)`;
+            lab.textContent = labelText();
+          };
+        }, () => { d.cues(); d.touched(k); d.touched(d.chunkOf(cue.time)); d.refresh(["tl"]); });
+      }
     }
     blk.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -527,6 +581,35 @@ function soundLane(d, dur, bounds, pct) {
     if (isImageFile(file)) return setMiddle(d, null, file, Math.round(Math.min(dur - MIDDLE_GAP, Math.max(MIDDLE_GAP, t)) * 10) / 10);
   });
   return lane;
+}
+
+const round3 = (x) => Math.round(x * 1000) / 1000;
+
+// A dragged edge on a sound block (side "l" or "r"): start() is called on the press and returns
+// move(dt) (dt = seconds dragged), done() after the release
+function trimEdge(blk, side, lane, dur, start, done) {
+  const edge = h(`div.t-trim.${side}`, { title: side === "l" ? "Drag to trim its start (In)" : "Drag to trim its end (Out)" });
+  edge.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = lane.getBoundingClientRect();
+    const x0 = e.clientX;
+    const move = start();
+    try { edge.setPointerCapture(e.pointerId); } catch (_) { /* a synthetic event */ }
+    const onMove = (ev) => move(((ev.clientX - x0) / Math.max(1, r.width)) * dur);
+    const onUp = () => {
+      edge.removeEventListener("pointermove", onMove);
+      edge.removeEventListener("pointerup", onUp);
+      edge.removeEventListener("pointercancel", onUp);
+      done();
+    };
+    edge.addEventListener("pointermove", onMove);
+    edge.addEventListener("pointerup", onUp);
+    edge.addEventListener("pointercancel", onUp);
+  });
+  edge.addEventListener("click", (e) => e.stopPropagation());
+  blk.appendChild(edge);
 }
 
 // Clips start on H3's 17-frame groups; a video that continues a clip opens on carried frames
@@ -692,6 +775,9 @@ const CSS = `
   display:none;place-items:center;padding:0;z-index:2}
 .sh3-d .t-snd-btn{right:24px}
 .sh3-d .t-sound:hover .t-x{display:grid}
+.sh3-d .t-trim{position:absolute;top:0;bottom:0;width:9px;cursor:ew-resize;z-index:3;touch-action:none}
+.sh3-d .t-trim.l{left:0;border-radius:11px 0 0 11px} .sh3-d .t-trim.r{right:0;border-radius:0 11px 11px 0}
+.sh3-d .t-trim:hover{background:rgba(255,255,255,.35)}
 /* chunks */
 .sh3-d .t-chunks{top:8px;bottom:12px}
 .sh3-d .t-chk{position:absolute;top:0;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;gap:9px;
