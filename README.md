@@ -16,6 +16,14 @@ the winner gets finished in **Output** (resolution, frame rate, upscaler).
 The workflow is in [`example_workflows/Stubelius_Ultimate_H3.json`](example_workflows/Stubelius_Ultimate_H3.json).
 Once the pack is installed it also appears in ComfyUI under **Workflow → Browse Templates → Stubelius-Ultimate-H3**.
 
+## What's new in 0.18.4
+
+- **Workflow tabs keep their own look.** Switching to another workflow tab and back no longer leaves an Ultimate H3
+  workflow in the plain ComfyUI look: its Theme comes back on its own.
+- **No hidden window over another tab.** A Seeds window from an Ultimate H3 tab could stay over the next workflow
+  you opened, invisible, and take its clicks. The windows now stay with their own workflow.
+- Needs only a page reload (Ctrl+F5) after the update.
+
 ## What's new in 0.18.3
 
 - **Trim sounds and clips on the timeline.** Drag the left or right edge of a pinned sound or clip to use only part

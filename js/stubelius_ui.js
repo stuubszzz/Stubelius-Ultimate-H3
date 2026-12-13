@@ -673,10 +673,32 @@ export function hideWidget(w) {
 // frontends 1.55-1.58 lists a selected node's widgets, a window included, so in classic mode a click in a window
 // (which selects its node) squeezed it to the panel's width (~420 px, one column) and grew the node thousands of px
 // tall. Nodes 2.0 wasn't affected; 1.42 neither, and it ignores the option.
+// A window whose node isn't in the graph on screen (another workflow tab, or a subgraph not open) is hidden here
+// too: frontend 1.61 sometimes leaves one shown after a tab switch, over the other workflow, taking its clicks.
+const mounted = new Set();
+let offGraphGuard = 0;
+function guardOffGraph() {
+  if (offGraphGuard) return;
+  offGraphGuard = setInterval(() => {
+    const shown = app.canvas?.graph || app.graph;
+    for (const ref of mounted) {
+      const root = ref.deref();
+      if (!root) { mounted.delete(ref); continue; }
+      const el = root.parentElement;
+      if (!el) continue;
+      const off = !root.__sh3node?.graph || (shown && root.__sh3node.graph !== shown);
+      if (off && !el.dataset.sh3Off) { el.dataset.sh3Off = "1"; el.style.display = "none"; }
+      else if (!off && el.dataset.sh3Off) { delete el.dataset.sh3Off; el.style.display = ""; }
+    }
+  }, 250);
+}
+
 export function mountWindow(node, name, root, { minWidth = 1200, minHeight = 600 } = {}) {
   node.widgets_start_y = 0;
   root.__sh3node = node;           // the media guard: a window whose node has left the graph plays nothing
   guardMedia();
+  mounted.add(new WeakRef(root));
+  guardOffGraph();
   const w = node.addDOMWidget(name, name, root, { serialize: false, hideOnZoom: false, hideInPanel: true,
     getMinHeight: () => minHeight });
   w.computeSize = (width) => [Math.max(node.size?.[0] || width || minWidth, minWidth),
