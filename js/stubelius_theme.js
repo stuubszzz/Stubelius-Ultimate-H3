@@ -138,6 +138,14 @@ function apply() {
 
 const later = () => setTimeout(apply, 0);   // run after other extensions (gold) have painted
 
+// A workflow tab switch can configure the graph after the hooks above have run (the Theme node still empty), so
+// the theme read then is none. Check now and then: the Theme node's choice and the theme on screen agree.
+setInterval(() => {
+  const tn = themeNode(app.graph);
+  const name = tn?.widgets?.find((w) => w.name === "theme")?.value ?? null;
+  if (name !== active) apply();
+}, 100);
+
 app.registerExtension({
   name: "Stubelius.WorkflowTheme",
   async beforeRegisterNodeDef(nodeType, nodeData) {
